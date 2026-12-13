@@ -1,0 +1,38 @@
+name: Sync web submodule
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-web-submodule
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Update web submodule
+        run: git submodule update --init --remote --force --depth 1 web
+
+      - name: Commit submodule update
+        run: |
+          if git diff --quiet -- web; then
+            echo "web submodule is already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add web
+          git commit -m "Auto-sync: update web submodule"
+          git push origin HEAD:main
