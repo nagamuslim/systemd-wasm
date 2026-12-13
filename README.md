@@ -12,3 +12,7 @@ Then commit inside web/ and update the submodule pointer here.
 
 OpenDoas 6.8.2 was built with: CC=<wasm wrapper> ./configure --without-pam --with-shadow --without-timestamp --sysconfdir=/etc
 then `make CC=<wasm wrapper>` (pass CC to make too, or the host compiler is used).
+
+## Licensing
+
+The root [`LICENSE`](LICENSE) applies AGPL-3.0-only to original first-party material in this repository, including that material when included in a build. It does not relicense third-party or upstream-derived material in the repository or generated images. Those components retain their applicable terms; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The `web/` submodule is separately licensed under AGPL-3.0 in its own repository.
