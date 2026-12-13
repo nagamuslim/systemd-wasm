@@ -1,0 +1,7 @@
+[Unit]
+Description=long running simple service
+[Service]
+Type=simple
+TTYPath=/dev/console
+StandardOutput=tty
+ExecStart=/bin/sleep 3600

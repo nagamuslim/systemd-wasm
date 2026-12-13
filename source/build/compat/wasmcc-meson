@@ -1,0 +1,22 @@
+#!/bin/bash
+# clang-19 wrapper targeting tombl's wasm32 Linux ABI with stock LLVM.
+# meson-friendly copy of buildkit/toolchain/wasmcc: forwards compiler-introspection flags to clang-19.
+for a in "$@"; do [ "$a" = "-Wl,--version" ] && exec /usr/lib/llvm-19/bin/wasm-ld --version; done
+for a in "$@"; do case "$a" in --version|-v|-dumpmachine|-print-search-dirs|-print-prog-name=*|-print-file-name=*|-###|--help) exec /usr/bin/clang-19 --target=wasm32 "$@";; esac; done
+# Link flags (incl. --table-base=3, which reserves fn-ptr values 1,2 for SIG_IGN/SIG_HOLD) are baked in.
+SYS=${SYSROOT:-/work/sysroot}
+RT=/usr/lib/llvm-19/lib/clang/19/lib/wasi/libclang_rt.builtins-wasm32.a
+[ -f "$RT" ] || { echo "wasmcc: missing $RT (apt install libclang-rt-19-dev-wasm32)" >&2; exit 1; }
+BASE=(--target=wasm32 --sysroot=$SYS -nostdinc -idirafter $SYS/include -idirafter /usr/lib/llvm-19/lib/clang/19/include
+      -matomics -mbulk-memory -mllvm -wasm-enable-sjlj -fuse-ld=lld -Qunused-arguments -Wno-unused-command-line-argument)
+# OPT-IN, UNTESTED: set WASMCC_LINUX_DEFS=1 to predefine __linux__/__unix__ (tombl's patched clang may do this; stock wasm32 does not)
+[ -n "$WASMCC_LINUX_DEFS" ] && BASE+=(-D__linux__ -D__unix__)
+LDF=(-Wl,--import-memory -Wl,--max-memory=${WASM_MAX_MEMORY:-268435456} -Wl,--shared-memory -Wl,--export-table
+     -Wl,--table-base=3 -Wl,-z,stack-size=8388608)
+compile=0; partial=0
+for a in "$@"; do [ "$a" = "-Wl,--version" ] && exec /usr/lib/llvm-19/bin/wasm-ld --version; done
+for a in "$@"; do case "$a" in -c|-S|-E|-M|-MM) compile=1;; -r) partial=1;; esac; done
+args=(); for a in "$@"; do case "$a" in -static|-static-libgcc|-Wl,--start-group|-Wl,--end-group|-Wl,--import-memory|-Wl,--shared-memory|-Wl,--export-table|-Wl,--table-base=*|-Wl,--max-memory=*|-Wl,-z,stack-size=*|-Wl,--as-needed|-Wl,-rpath,*|-Wl,--version-script=*|-Wl,-O1|-Wl,--fatal-warnings|-Wl,-z,*|-Wl,--no-undefined|-Wl,--warn-common) ;; *) args+=("$a");; esac; done
+if [ $compile = 1 ]; then exec /usr/bin/clang-19 "${BASE[@]}" "${args[@]}"
+elif [ $partial = 1 ]; then exec /usr/bin/clang-19 "${BASE[@]}" -nostdlib "${args[@]}"
+else exec /usr/bin/clang-19 "${BASE[@]}" -nostdlib "${LDF[@]}" "$SYS/lib/crt1.o" "${args[@]}" "$SYS/lib/libc.a" "$RT"; fi

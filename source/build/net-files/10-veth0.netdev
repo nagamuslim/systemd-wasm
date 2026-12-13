@@ -1,0 +1,5 @@
+[NetDev]
+Name=veth0
+Kind=veth
+[Peer]
+Name=veth1

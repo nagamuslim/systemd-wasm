@@ -1,0 +1,5 @@
+show("v4 resolved: OpenSSL + DoT capable?", run("systemctl --version | grep -oE '[+-]OPENSSL' ; ls -l /usr/lib/systemd/systemd-resolved | awk '{print $5}'; resolvectl status eth0 2>&1 | grep -E 'Protocols|DNS Server'","O1",30))
+NET="/etc/systemd/network/40-eth0.network"
+show("A) DoT to local server by literal IP, strict, name checked (DNS=203.0.113.9#loop.test)", run("sed -i 's/^DNS=.*/DNS=203.0.113.9#loop.test\\nDNSOverTLS=yes/' "+NET+"; networkctl reload; sleep 3; resolvectl status eth0 2>&1 | grep -E 'Protocols|DNS Servers'; resolvectl query -4 foo.example.test 2>&1 | head -3","A1",60))
+show("A2) second name + AAAA (DoT carries both)", run("resolvectl query -4 bar.example.test 2>&1 | head -2; resolvectl query -6 bar.example.test 2>&1 | head -2; resolvectl statistics 2>&1 | grep -iE 'DNSSEC|Transactions|Cache' | head -4","A2",60))
+show("B) wrong name in DNS=IP#name must be REFUSED", run("sed -i 's/^DNS=.*/DNS=203.0.113.9#other.test/' "+NET+"; networkctl reload; sleep 3; resolvectl flush-caches; resolvectl query -4 baz.example.test 2>&1 | head -2; journalctl -u systemd-resolved --no-pager 2>&1 | tail -3 | cut -c1-170","B1",90))

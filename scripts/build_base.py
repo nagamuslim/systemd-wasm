@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""build_base.py [ROOT]  rebuilds web/initramfs-systemd3.cpio.xz and overlays from source/images + inputs/"""
+import lzma, os, stat, subprocess, sys
+
+def read(path):
+    d = open(path, 'rb').read()
+    if path.endswith('.xz'): d = lzma.decompress(d)
+    o, E = 0, {}
+    while o + 110 <= len(d):
+        if d[o:o+6] != b'070701': o += 1; continue
+        h = [int(d[o+6+i*8:o+14+i*8], 16) for i in range(13)]
+        n = d[o+110:o+110+h[11]-1].decode(); s = (o+110+h[11]+3) & ~3
+        if n != 'TRAILER!!!':
+            E[n] = dict(mode=h[1], uid=h[2], gid=h[3], data=d[s:s+h[6]], rmaj=h[9], rmin=h[10])
+        o = (s+h[6]+3) & ~3
+    return E
+
+def write(E):
+    out = bytearray()
+    def one(ino, n, e):
+        nm = n.encode() + b'\0'
+        f = [ino, e['mode'], e['uid'], e['gid'], 1, 0, len(e['data']), 0, 0, e['rmaj'], e['rmin'], len(nm), 0]
+        out.extend(b'070701' + b''.join(b'%08X' % x for x in f) + nm); out.extend(b'\0' * (-len(out) % 4))
+        out.extend(e['data']); out.extend(b'\0' * (-len(out) % 4))
+    for i, (n, e) in enumerate(sorted(E.items()), 1): one(i, n, e)
+    one(0, 'TRAILER!!!', node(0, b''))
+    return bytes(out)
+
+def node(mode, data, uid=0, gid=0):
+    return dict(mode=mode, uid=uid, gid=gid, data=data, rmaj=0, rmin=0)
+
+root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+src, out, doas = f'{root}/inputs', f'{root}/web', f'{root}/scripts/doas.wasm'
+B = read(f'{root}/source/images/initramfs-systemd2.cpio.xz')
+
+# 1. delete test fixtures (kept in extra-testfixtures.cpio so tests/t7_suite.py's files are still available)
+T = {}
+fixtures = ['hello.service', 'jtest.service', 'sleeper.service']
+drop = [f'etc/systemd/system/{u}' for u in fixtures] + [f'etc/systemd/system/multi-user.target.wants/{u}' for u in fixtures]
+drop += ['etc/systemd/network/' + n for n in ('10-veth0.netdev', '20-veth0.network', '21-veth1.network', '30-dum0.netdev', '31-dum0.network')]
+drop += ['usr/bin/minidot', 'usr/bin/pamtest', 'etc/ssl/dot-test', 'etc/pam.d/wasmtest', 'etc/pam.d/wasmunix',
+         'etc/pam.d/group.extra', 'etc/pam.d/passwd.extra', 'etc/pam.d/shadow.extra',
+         'etc/sysusers.d/wasm-test.conf', 'etc/tmpfiles.d/wasm-test.conf', 'var/lib/confexts/cfg', 'var/lib/extensions/hello']
+for d in drop:
+    hit = [n for n in B if n == d or n.startswith(d + '/')]
+    assert hit, f'not found in base: {d}'
+    for n in hit: T[n] = B.pop(n)
+test_users = {f: [l for l in B[f'etc/{f}']['data'].decode().splitlines() if l.startswith('pamuser:')] for f in ('passwd', 'group', 'shadow')}
+
+# 2. bake in curl/openssl/apk/CA store, terminals and sysext helpers (repo address and key stay outside)
+def tree(top):   # plain files in the repo -> cpio entries (root-owned; bin/ is executable)
+    E = {}
+    for path, dirs, files in os.walk(top):
+        for f in dirs + files:
+            full = os.path.join(path, f); n = os.path.relpath(full, top)
+            if f == '.gitkeep': continue
+            if f in dirs: E[n] = node(stat.S_IFDIR | 0o755, b'')
+            else: E[n] = node(stat.S_IFREG | (0o755 if n.startswith('bin/') else 0o644), open(full, 'rb').read())
+    return E
+
+overlays = [read(f'{src}/extra-net.cpio.xz'), read(f'{src}/extra-terms-kc.cpio'),
+            tree(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sysext'))]
+for overlay in overlays:
+    for n, e in overlay.items():
+        if n == 'etc/apk/repositories': continue
+        if stat.S_ISDIR(e['mode']) and n in B: continue
+        B[n] = e
+
+# 3. users
+def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]
+def put(n, ls, mode): B[n] = node(stat.S_IFREG | mode, ('\n'.join(ls) + '\n').encode())
+put('etc/passwd', lines('etc/passwd') + ['user:x:1000:1000:Default User:/home/user:/bin/sh'], 0o644)
+put('etc/group', lines('etc/group') + ['wheel:x:10:user', 'user:x:1000:'], 0o644)
+put('etc/shadow', lines('etc/shadow') + ['user:!:20000:0:99999:7:::'], 0o600)
+B.setdefault('home', node(stat.S_IFDIR | 0o755, b''))
+B['home/user'] = node(stat.S_IFDIR | 0o700, b'', 1000, 1000)
+B['root']['mode'] = stat.S_IFDIR | 0o700
+B['tmp']['mode'] = stat.S_IFDIR | 0o1777
+B['bin/doas'] = node(stat.S_IFREG | 0o4755, open(doas, 'rb').read())
+# one line per identity: in doas.conf the LAST matching rule wins
+rule = 'permit nopass setenv { XAUTHORITY LANG LC_ALL SUDO_UID SUDO_GID SUDO_USER } %s\n'
+B['etc/doas.conf'] = node(stat.S_IFREG | 0o644, (rule % ':wheel' + rule % 'root').encode())
+shim = os.path.dirname(os.path.abspath(__file__))
+B['usr/bin/sudo'] = node(stat.S_IFREG | 0o755, open(f'{shim}/doas-sudo-shim', 'rb').read().replace(b'\nset -u\n', b'\n', 1))   # the image sh has no set -u
+B['usr/bin/sudoedit'] = node(stat.S_IFREG | 0o755, b'#!/bin/sh\n# edits as root directly (not a temporary copy like real sudoedit)\nexec doas vi "$@"\n')
+for d in ('usr/share', 'usr/share/licenses', 'usr/share/licenses/doas-sudo-shim'): B.setdefault(d, node(stat.S_IFDIR | 0o755, b''))
+B['usr/share/licenses/doas-sudo-shim/LICENSE'] = node(stat.S_IFREG | 0o644, open(f'{shim}/doas-sudo-shim.LICENSE', 'rb').read())
+
+# 3b. user D-Bus (dbus ships these units, not systemd), session environment
+def text(n, t, mode=0o644): B[n] = node(stat.S_IFREG | mode, t.encode())
+def directory(n): B.setdefault(n, node(stat.S_IFDIR | 0o755, b''))
+text('usr/lib/systemd/user/dbus.socket', '[Unit]\nDescription=D-Bus User Message Bus Socket\n\n[Socket]\nListenStream=%t/bus\nExecStartPost=-/usr/bin/systemctl --user set-environment DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus\n')
+text('usr/lib/systemd/user/dbus.service', '[Unit]\nDescription=D-Bus User Message Bus\nRequires=dbus.socket\n\n[Service]\nType=simple\nExecStart=/usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only\n')
+for d in ('usr/share', 'usr/share/dbus-1'): directory(d)
+assert 'usr/share/dbus-1/session.conf' not in B
+text('usr/share/dbus-1/session.conf', '<busconfig>\n <type>session</type>\n <keep_umask/>\n <listen>unix:tmpdir=/tmp</listen>\n <auth>EXTERNAL</auth>\n <standard_session_servicedirs/>\n <policy context="default">\n  <allow send_destination="*" eavesdrop="true"/>\n  <allow eavesdrop="true"/>\n  <allow own="*"/>\n </policy>\n</busconfig>\n')
+directory('usr/lib/systemd/user/sockets.target.wants')
+B['usr/lib/systemd/user/sockets.target.wants/dbus.socket'] = node(stat.S_IFLNK | 0o777, b'../dbus.socket')
+for d in ('var', 'var/lib', 'var/lib/systemd', 'var/lib/systemd/linger', 'etc/profile.d'): directory(d)
+assert 'etc/profile' not in B
+text('etc/profile', 'for f in /etc/profile.d/*.sh; do [ -r "$f" ] && . "$f"; done\n')
+text('etc/profile.d/user-bus.sh', 'if [ -d "/run/user/$(id -u)" ]; then\n  export XDG_RUNTIME_DIR="/run/user/$(id -u)"\n  [ -S "$XDG_RUNTIME_DIR/bus" ] && export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"\nfi\n')
+
+# shared folder: mount it when the host offers one (no-op otherwise)
+text('etc/systemd/system/mnt-host.service', '[Unit]\nDescription=Shared host folder on /mnt/host\n\n[Service]\nType=oneshot\nExecStart=-/bin/sh -c "mkdir -p /mnt/host && mount -t virtiofs host /mnt/host"\n')
+directory('etc/systemd/system/multi-user.target.wants')
+B['etc/systemd/system/multi-user.target.wants/mnt-host.service'] = node(stat.S_IFLNK | 0o777, b'../mnt-host.service')
+
+# identity: hostname, and an os-release named after tombl's distro (the kernel already reports its 7.1.5)
+text('etc/hostname', 'localhost\n')
+text('etc/hosts', '127.0.0.1 localhost\n::1 localhost\n')
+text('etc/os-release', 'NAME="Lowland"\nID=lowland\nPRETTY_NAME="Lowland (systemd 262.2)"\n')
+
+os.makedirs(out, exist_ok=True)
+
+# eth1 overlays (?hostnet=1, --host-nic). eth0 stays the default route and DNS; eth1 is matched by MAC.
+def overlay(name, files):
+    E = {}
+    for n, t in files.items():
+        parts = n.split('/')
+        for i in range(1, len(parts)): E['/'.join(parts[:i])] = node(stat.S_IFDIR | 0o755, b'')
+        E[n] = node(stat.S_IFREG | 0o644, t.encode())
+    open(f'{out}/extra-{name}.cpio', 'wb').write(write(E))
+# mmap shim for apk-installed Python: 3.13 (release build) and 3.15 (3.15 also lacks mmap; it has no subprocess either)
+shim = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mmap-pyshim.py')).read()
+overlay('pyshim', {f'usr/lib/python{v}/site-packages/mmap.py': shim for v in ('3.13', '3.15')})
+overlay('hostnet', {'etc/systemd/network/30-hostnet.network':
+    '[Match]\nMACAddress=02:00:00:00:01:01\n\n[Network]\nDHCP=ipv4\nIPv6AcceptRA=no\nLinkLocalAddressing=no\n\n'
+    '[DHCPv4]\nRouteMetric=2048\nUseDNS=no\nUseHostname=no\n'})
+# only when eth1 is the sole NIC: use the DNS server it offers
+overlay('hostnet-dns', {'etc/systemd/network/30-hostnet.network.d/dns.conf': '[DHCPv4]\nUseDNS=yes\n'})
+for f, extra in test_users.items():
+    T[f'etc/{f}'] = dict(B[f'etc/{f}'], data=B[f'etc/{f}']['data'] + ''.join(l + '\n' for l in extra).encode())
+for n in list(T):
+    parts = n.split('/')
+    for i in range(1, len(parts)): T.setdefault('/'.join(parts[:i]), node(stat.S_IFDIR | 0o755, b''))
+open(f'{out}/extra-testfixtures.cpio.xz', 'wb').write(lzma.compress(write(T), check=lzma.CHECK_CRC32, preset=6))
+open(f'{out}/initramfs-systemd3.cpio', 'wb').write(write(B))
+# same flags as the port's build/compress-initramfs.sh
+subprocess.run(['xz', '-9e', '--check=crc32', '-f', f'{out}/initramfs-systemd3.cpio'], check=True)
+xz = open(f'{out}/initramfs-systemd3.cpio.xz', 'rb').read()
+
+# 4. repository address + signing key
+R = {n: e for n, e in read(f'{src}/extra-keys.cpio').items()}
+R.setdefault('etc/apk', node(stat.S_IFDIR | 0o755, b''))
+R['etc/apk/repositories'] = read(f'{src}/extra-net.cpio.xz')['etc/apk/repositories']
+open(f'{out}/extra-repo.cpio', 'wb').write(write(R))
+print('base', len(xz), 'entries', len(B))

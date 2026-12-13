@@ -1,0 +1,18 @@
+#!/bin/sh
+# internal: re-merge sysext (/usr, /opt) and, once used, confext (/etc) on a writable tmpfs layer.
+# Mounted here, not only by systemd-sysext.service: that unit is skipped when nothing exists at boot.
+M=/var/lib/extensions.mutable
+mountpoint -q $M || mount -t tmpfs -o mode=0755 tmpfs $M || exit 1
+mkdir -p $M/usr $M/opt $M/etc && chmod 755 $M/usr $M/opt $M/etc || exit 1   # these modes become /usr, /opt, /etc
+
+merge() {   # keep the command's exit status (a pipe into grep would lose it)
+    out=$("$@" refresh --mutable=yes --always-refresh=yes 2>&1); rc=$?
+    printf '%s\n' "$out" | grep -v '(pager)'
+    return $rc
+}
+merge systemd-sysext || exit 1
+# Leave /etc alone until the first confext; afterwards stay merged, or edits held in the upper layer would vanish.
+if [ -n "$(ls -A ${CONFEXT_DIR:-/run/confexts} 2>/dev/null)" ] || [ -n "$(ls -A $M/etc)" ] || grep -q '^confext /etc ' /proc/mounts; then
+    # --noexec=false: the default would make the whole live /etc noexec, which it was not before
+    merge systemd-confext --noexec=false || exit 1
+fi

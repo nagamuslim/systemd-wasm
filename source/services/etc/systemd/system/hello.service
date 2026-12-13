@@ -1,0 +1,10 @@
+[Unit]
+Description=hello oneshot
+[Service]
+Environment=PATH=/bin:/usr/bin
+Type=oneshot
+RemainAfterExit=yes
+TTYPath=/dev/console
+StandardOutput=tty
+StandardError=tty
+ExecStart=/bin/sh -c 'echo HELLO-FROM-UNIT pid=$$ ppid=$PPID; cat /proc/self/cgroup'

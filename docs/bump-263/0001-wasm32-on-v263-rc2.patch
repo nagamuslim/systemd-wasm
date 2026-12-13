@@ -1,0 +1,822 @@
+diff --git a/src/basic/architecture.c b/src/basic/architecture.c
+index a711e8b..0ad6b5e 100644
+--- a/src/basic/architecture.c
++++ b/src/basic/architecture.c
+@@ -116,6 +116,10 @@ Architecture uname_architecture(void) {
+ #elif defined(__tilegx__)
+                 { "tilegx",     ARCHITECTURE_TILEGX   },
+ 
++#elif defined(__wasm__)
++                { "wasm32",     ARCHITECTURE_WASM32   },
++                { "wasm",       ARCHITECTURE_WASM32   },
++
+ #else
+ #  error "Please register your architecture here!"
+ #endif
+@@ -133,6 +137,11 @@ Architecture uname_architecture(void) {
+                 if (streq(entry->machine, u.machine))
+                         return cached = entry->arch;
+ 
++#ifdef __wasm__
++        /* The only architecture this build can run on, whatever string the kernel reports. */
++        return cached = ARCHITECTURE_WASM32;
++#endif
++
+         assert_not_reached();
+         return _ARCHITECTURE_INVALID;
+ }
+@@ -172,6 +181,7 @@ static const char *const architecture_table[_ARCHITECTURE_MAX] = {
+         [ARCHITECTURE_SPARC64]     = "sparc64",
+         [ARCHITECTURE_SPARC]       = "sparc",
+         [ARCHITECTURE_TILEGX]      = "tilegx",
++        [ARCHITECTURE_WASM32]      = "wasm32",
+ };
+ 
+ DEFINE_STRING_TABLE_LOOKUP(architecture, Architecture);
+diff --git a/src/basic/architecture.h b/src/basic/architecture.h
+index 1dc8278..c221c34 100644
+--- a/src/basic/architecture.h
++++ b/src/basic/architecture.h
+@@ -43,6 +43,7 @@ typedef enum Architecture {
+         ARCHITECTURE_TILEGX,
+         ARCHITECTURE_X86,
+         ARCHITECTURE_X86_64,
++        ARCHITECTURE_WASM32,
+         _ARCHITECTURE_MAX,
+         _ARCHITECTURE_INVALID = -EINVAL,
+ } Architecture;
+@@ -238,6 +239,10 @@ Architecture uname_architecture(void);
+ #    define native_architecture() ARCHITECTURE_ARC
+ #    define LIB_ARCH_TUPLE "arc-linux"
+ #  endif
++#elif defined(__wasm__)
++/* WebAssembly (wasm32) on the tombl/linux no-MMU port: no ARCHITECTURE_* enum value exists for it. */
++#  define native_architecture() ARCHITECTURE_WASM32
++#  define LIB_ARCH_TUPLE "wasm32-linux-musl"
+ #else
+ #  error "Please register your architecture here!"
+ #endif
+diff --git a/src/basic/fs-util.c b/src/basic/fs-util.c
+index 25d8cf5..62a6155 100644
+--- a/src/basic/fs-util.c
++++ b/src/basic/fs-util.c
+@@ -934,6 +934,19 @@ int posix_fallocate_loop(int fd, uint64_t offset, uint64_t size) {
+         int r;
+ 
+         r = posix_fallocate(fd, offset, size); /* returns positive errnos on error */
++#ifdef __wasm__
++        /* No-MMU kernel: no shmem/tmpfs, so /run and /tmp are ramfs, which has no fallocate(). Emulate by
++         * extending the file (sparse, no reservation of space) if it is currently shorter. */
++        if (IN_SET(r, EOPNOTSUPP, ENOSYS)) {
++                struct stat st;
++
++                if (fstat(fd, &st) < 0)
++                        return -errno;
++                if ((uint64_t) st.st_size < offset + size && ftruncate(fd, offset + size) < 0)
++                        return -errno;
++                return 0;
++        }
++#endif
+         if (r != EINTR)
+                 return -r; /* Let's return negative errnos, like common in our codebase */
+ 
+diff --git a/src/basic/memfd-util.c b/src/basic/memfd-util.c
+index 3913a0d..7dea7f6 100644
+--- a/src/basic/memfd-util.c
++++ b/src/basic/memfd-util.c
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ 
++#include <fcntl.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -12,6 +14,31 @@
+ #include "process-util.h"
+ #include "string-util.h"
+ 
++#ifdef __wasm__
++/* The no-MMU wasm kernel has no shmem, hence no memfd_create(). Emulate it with an unlinked file on a
++ * tmpfs/ramfs mount. Not sealable (F_ADD_SEALS fails), which the serialization users do not need. */
++static int memfd_fallback_tmpfile(void) {
++        static const char *const dirs[] = { "/dev/shm", "/run", "/tmp", NULL };
++        int r = -ENOSYS;
++
++        for (const char *const *d = dirs; *d; d++) {
++                char path[64];
++                int fd = open(*d, O_TMPFILE|O_RDWR|O_CLOEXEC, 0600);
++                if (fd >= 0)
++                        return fd;
++
++                snprintf(path, sizeof(path), "%s/.sd-memfd-XXXXXX", *d);
++                fd = mkostemp(path, O_CLOEXEC);
++                if (fd >= 0) {
++                        (void) unlink(path);
++                        return fd;
++                }
++                r = -errno;
++        }
++        return r;
++}
++#endif
++
+ int memfd_create_wrapper(const char *name, unsigned mode) {
+         unsigned mode_compat;
+         int mfd;
+@@ -26,6 +53,10 @@ int memfd_create_wrapper(const char *name, unsigned mode) {
+         mode |= MFD_CLOEXEC;
+ 
+         mfd = RET_NERRNO(memfd_create(name, mode));
++#ifdef __wasm__
++        if (mfd == -ENOSYS)
++                return memfd_fallback_tmpfile();
++#endif
+         if (mfd != -EINVAL)
+                 return mfd;
+ 
+@@ -89,7 +120,14 @@ static int memfd_get_seals(int fd, unsigned *ret_seals) {
+ }
+ 
+ int memfd_set_sealed(int fd) {
+-        return memfd_add_seals(fd, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
++        int r = memfd_add_seals(fd, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
++#ifdef __wasm__
++        /* The fd may be the unlinked-tmpfile emulation of a memfd (see memfd_fallback_tmpfile()), which cannot
++         * be sealed. Nothing relies on the seal for correctness on this platform, so treat it as a no-op. */
++        if (r == -EINVAL)
++                return 0;
++#endif
++        return r;
+ }
+ 
+ int memfd_get_sealed(int fd) {
+diff --git a/src/core/exec-invoke.c b/src/core/exec-invoke.c
+index f2549fc..3232209 100644
+--- a/src/core/exec-invoke.c
++++ b/src/core/exec-invoke.c
+@@ -1627,6 +1627,14 @@ static int setup_pam(
+                 goto fail;
+         }
+ 
++#ifdef __wasm__
++        /* No fork() on this no-MMU platform, so there is no "(sd-pam)" holder child that would call
++         * pam_close_session() when the service ends. Keep the session open and leak the handle: logind and the
++         * cgroup teardown end the session when the unit stops. */
++        pamh = NULL;
++        return strv_free_and_replace(*env, e);
++#endif
++
+         /* Block SIGTERM, so that we know that it won't get lost in the child */
+ 
+         assert_se(sigprocmask_many(SIG_BLOCK, &old_ss, SIGTERM) >= 0);
+diff --git a/src/fundamental/macro.h b/src/fundamental/macro.h
+index 21d272c..1fec95a 100644
+--- a/src/fundamental/macro.h
++++ b/src/fundamental/macro.h
+@@ -475,6 +475,13 @@ assert_cc(sizeof(dummy_t) == 0);
+             ".fill 512, 1, 0\n\t"                     \
+             ".popsection\n")
+ 
++#ifdef __wasm__
++#  undef DECLARE_NOALLOC_SECTION
++#  undef DECLARE_NOALLOC_SECTION_PADDED
++#  define DECLARE_NOALLOC_SECTION(name, text) _Static_assert(1, "no ELF sections on wasm")
++#  define DECLARE_NOALLOC_SECTION_PADDED(name, text) _Static_assert(1, "no ELF sections on wasm")
++#endif
++
+ #define typeof_field(struct_type, member) typeof(((struct_type *) 0)->member)
+ #define sizeof_field(struct_type, member) sizeof(((struct_type *) 0)->member)
+ #define endoffsetof_field(struct_type, member) (offsetof(struct_type, member) + sizeof_field(struct_type, member))
+diff --git a/src/login/logind-seat.c b/src/login/logind-seat.c
+index ae782ea..de8f374 100644
+--- a/src/login/logind-seat.c
++++ b/src/login/logind-seat.c
+@@ -750,6 +750,11 @@ void seat_complete_switch(Seat *s) {
+ bool seat_has_vts(Seat *s) {
+         assert(s);
+ 
++#ifdef __wasm__
++        /* The console is the virtio hvc0, not a VT; VT switching is meaningless, so seat0 never has VTs. This keeps
++         * TTY=console sessions valid (logind otherwise demands a VTNr for tty=console on a VT-capable seat0). */
++        return false;
++#endif
+         return seat_is_seat0(s) && s->manager->console_active_fd >= 0;
+ }
+ 
+diff --git a/src/login/logind.c b/src/login/logind.c
+index d8c4dd2..bbda334 100644
+--- a/src/login/logind.c
++++ b/src/login/logind.c
+@@ -923,6 +923,12 @@ static int manager_connect_console(Manager *m) {
+         assert(m);
+         assert(m->console_active_fd < 0);
+ 
++#ifdef __wasm__
++        /* VT-less platform (console is the virtio hvc0). Polling /sys/class/tty/tty0/active here busy-loops the event
++         * loop on this kernel, starving the bus. Skip VT console tracking entirely. */
++        return 0;
++#endif
++
+         /* On certain systems (such as S390, Xen, and containers) /dev/tty0 does not exist (as there is no VC), so
+          * don't fail if we can't open it. */
+ 
+diff --git a/src/login/user-runtime-dir.c b/src/login/user-runtime-dir.c
+index 55f687a..779ecd4 100644
+--- a/src/login/user-runtime-dir.c
++++ b/src/login/user-runtime-dir.c
+@@ -131,6 +131,12 @@ static int user_mkdir_runtime_path(
+                                 return log_error_errno(r, "Failed to change ownership and mode of \"%s\": %m", runtime_path);
+                 }
+ 
++#ifdef __wasm__
++                r = chmod_and_chown(runtime_path, 0700, uid, gid);
++                if (r < 0)
++                        return log_error_errno(r, "Failed to change ownership and mode of \"%s\": %m", runtime_path);
++#endif
++
+                 destroy = mfree(destroy); /* deactivate auto-destroy */
+ 
+                 r = label_fix(runtime_path, /* flags= */ 0);
+diff --git a/src/shared/ask-password-agent.c b/src/shared/ask-password-agent.c
+index 438fda7..56e3ec9 100644
+--- a/src/shared/ask-password-agent.c
++++ b/src/shared/ask-password-agent.c
+@@ -11,6 +11,11 @@ static PidRef agent_pidref = PIDREF_NULL;
+ int ask_password_agent_open(void) {
+         int r;
+ 
++#ifdef __wasm__
++        /* The agent is a forked child; no fork() here, so behave as if --no-ask-password was given. */
++        return 0;
++#endif
++
+         if (pidref_is_set(&agent_pidref))
+                 return 0;
+ 
+diff --git a/src/shared/crypto-util.c b/src/shared/crypto-util.c
+index 112fa94..f75d73a 100644
+--- a/src/shared/crypto-util.c
++++ b/src/shared/crypto-util.c
+@@ -14,6 +14,289 @@
+ #include "string-util.h"
+ #include "strv.h"
+ 
++#ifdef __wasm__
++/* Static wasm build: OpenSSL is bound at link time. The references are weak so that binaries which do not link libcrypto/libssl
++ * (everything except systemd-resolved) still link; wasm_openssl_linked tells whether the library was really pulled in. */
++extern int __wasm_openssl_linked __attribute__((weak));
++#pragma weak ASN1_ANY_it
++#pragma weak ASN1_BIT_STRING_it
++#pragma weak ASN1_BMPSTRING_it
++#pragma weak ASN1_BMPSTRING_new
++#pragma weak ASN1_IA5STRING_it
++#pragma weak ASN1_INTEGER_dup
++#pragma weak ASN1_INTEGER_free
++#pragma weak ASN1_INTEGER_set
++#pragma weak ASN1_OBJECT_it
++#pragma weak ASN1_OCTET_STRING_free
++#pragma weak ASN1_OCTET_STRING_it
++#pragma weak ASN1_OCTET_STRING_set
++#pragma weak ASN1_STRING_get0_data
++#pragma weak ASN1_STRING_length
++#pragma weak ASN1_STRING_new
++#pragma weak ASN1_STRING_set
++#pragma weak ASN1_STRING_set0
++#pragma weak ASN1_TIME_free
++#pragma weak ASN1_TIME_set
++#pragma weak ASN1_TYPE_new
++#pragma weak ASN1_get_object
++#pragma weak ASN1_item_d2i
++#pragma weak ASN1_item_free
++#pragma weak ASN1_item_i2d
++#pragma weak ASN1_item_new
++#pragma weak BIO_ctrl
++#pragma weak BIO_find_type
++#pragma weak BIO_free
++#pragma weak BIO_free_all
++#pragma weak BIO_new
++#pragma weak BIO_new_mem_buf
++#pragma weak BIO_new_socket
++#pragma weak BIO_s_mem
++#pragma weak BIO_write
++#pragma weak BN_CTX_free
++#pragma weak BN_CTX_new
++#pragma weak BN_CTX_secure_new
++#pragma weak BN_add
++#pragma weak BN_add_word
++#pragma weak BN_bin2bn
++#pragma weak BN_bn2bin
++#pragma weak BN_bn2binpad
++#pragma weak BN_bn2nativepad
++#pragma weak BN_check_prime
++#pragma weak BN_clear_free
++#pragma weak BN_cmp
++#pragma weak BN_copy
++#pragma weak BN_free
++#pragma weak BN_is_negative
++#pragma weak BN_mod_exp
++#pragma weak BN_mod_inverse
++#pragma weak BN_mod_lshift1_quick
++#pragma weak BN_mod_mul
++#pragma weak BN_mod_sqr
++#pragma weak BN_mod_sub
++#pragma weak BN_mul
++#pragma weak BN_new
++#pragma weak BN_nnmod
++#pragma weak BN_num_bits
++#pragma weak BN_secure_new
++#pragma weak BN_set_word
++#pragma weak BN_sub_word
++#pragma weak CRYPTO_free
++#pragma weak ECDSA_SIG_free
++#pragma weak ECDSA_SIG_get0_r
++#pragma weak ECDSA_SIG_get0_s
++#pragma weak ECDSA_SIG_new
++#pragma weak ECDSA_SIG_set0
++#pragma weak EC_GROUP_free
++#pragma weak EC_GROUP_get0_generator
++#pragma weak EC_GROUP_get0_order
++#pragma weak EC_GROUP_get_curve
++#pragma weak EC_GROUP_get_curve_name
++#pragma weak EC_GROUP_get_degree
++#pragma weak EC_GROUP_get_field_type
++#pragma weak EC_GROUP_new_by_curve_name
++#pragma weak EC_POINT_free
++#pragma weak EC_POINT_new
++#pragma weak EC_POINT_oct2point
++#pragma weak EC_POINT_point2buf
++#pragma weak EC_POINT_point2oct
++#pragma weak EC_POINT_set_affine_coordinates
++#pragma weak ERR_clear_error
++#pragma weak ERR_error_string
++#pragma weak ERR_error_string_n
++#pragma weak ERR_get_error
++#pragma weak ERR_peek_last_error
++#pragma weak EVP_CIPHER_CTX_ctrl
++#pragma weak EVP_CIPHER_CTX_free
++#pragma weak EVP_CIPHER_CTX_get_block_size
++#pragma weak EVP_CIPHER_CTX_get_tag_length
++#pragma weak EVP_CIPHER_CTX_new
++#pragma weak EVP_CIPHER_fetch
++#pragma weak EVP_CIPHER_free
++#pragma weak EVP_CIPHER_get_block_size
++#pragma weak EVP_CIPHER_get_iv_length
++#pragma weak EVP_CIPHER_get_key_length
++#pragma weak EVP_DecryptFinal_ex
++#pragma weak EVP_DecryptInit_ex
++#pragma weak EVP_DecryptUpdate
++#pragma weak EVP_Digest
++#pragma weak EVP_DigestFinal_ex
++#pragma weak EVP_DigestInit_ex
++#pragma weak EVP_DigestSign
++#pragma weak EVP_DigestSignInit
++#pragma weak EVP_DigestUpdate
++#pragma weak EVP_DigestVerify
++#pragma weak EVP_DigestVerifyInit
++#pragma weak EVP_EncryptFinal_ex
++#pragma weak EVP_EncryptInit
++#pragma weak EVP_EncryptInit_ex
++#pragma weak EVP_EncryptUpdate
++#pragma weak EVP_KDF_CTX_free
++#pragma weak EVP_KDF_CTX_new
++#pragma weak EVP_KDF_derive
++#pragma weak EVP_KDF_fetch
++#pragma weak EVP_KDF_free
++#pragma weak EVP_MAC_CTX_free
++#pragma weak EVP_MAC_CTX_get_mac_size
++#pragma weak EVP_MAC_CTX_new
++#pragma weak EVP_MAC_fetch
++#pragma weak EVP_MAC_final
++#pragma weak EVP_MAC_free
++#pragma weak EVP_MAC_init
++#pragma weak EVP_MAC_update
++#pragma weak EVP_MD_CTX_copy_ex
++#pragma weak EVP_MD_CTX_free
++#pragma weak EVP_MD_CTX_get0_md
++#pragma weak EVP_MD_CTX_new
++#pragma weak EVP_MD_CTX_set_pkey_ctx
++#pragma weak EVP_MD_fetch
++#pragma weak EVP_MD_free
++#pragma weak EVP_MD_get0_name
++#pragma weak EVP_MD_get_size
++#pragma weak EVP_MD_get_type
++#pragma weak EVP_PKEY_CTX_free
++#pragma weak EVP_PKEY_CTX_new
++#pragma weak EVP_PKEY_CTX_new_from_name
++#pragma weak EVP_PKEY_CTX_new_id
++#pragma weak EVP_PKEY_CTX_set0_rsa_oaep_label
++#pragma weak EVP_PKEY_CTX_set_ec_paramgen_curve_nid
++#pragma weak EVP_PKEY_CTX_set_rsa_keygen_bits
++#pragma weak EVP_PKEY_CTX_set_rsa_oaep_md
++#pragma weak EVP_PKEY_CTX_set_rsa_padding
++#pragma weak EVP_PKEY_CTX_set_signature_md
++#pragma weak EVP_PKEY_derive
++#pragma weak EVP_PKEY_derive_init
++#pragma weak EVP_PKEY_derive_set_peer
++#pragma weak EVP_PKEY_encrypt
++#pragma weak EVP_PKEY_encrypt_init
++#pragma weak EVP_PKEY_eq
++#pragma weak EVP_PKEY_free
++#pragma weak EVP_PKEY_fromdata
++#pragma weak EVP_PKEY_fromdata_init
++#pragma weak EVP_PKEY_generate
++#pragma weak EVP_PKEY_get1_encoded_public_key
++#pragma weak EVP_PKEY_get_base_id
++#pragma weak EVP_PKEY_get_bits
++#pragma weak EVP_PKEY_get_bn_param
++#pragma weak EVP_PKEY_get_group_name
++#pragma weak EVP_PKEY_get_id
++#pragma weak EVP_PKEY_get_octet_string_param
++#pragma weak EVP_PKEY_get_size
++#pragma weak EVP_PKEY_get_utf8_string_param
++#pragma weak EVP_PKEY_keygen
++#pragma weak EVP_PKEY_keygen_init
++#pragma weak EVP_PKEY_new
++#pragma weak EVP_PKEY_new_raw_public_key
++#pragma weak EVP_PKEY_public_check
++#pragma weak EVP_PKEY_sign
++#pragma weak EVP_PKEY_sign_init
++#pragma weak EVP_PKEY_verify
++#pragma weak EVP_PKEY_verify_init
++#pragma weak EVP_aes_256_ctr
++#pragma weak EVP_aes_256_gcm
++#pragma weak EVP_get_cipherbyname
++#pragma weak EVP_get_digestbyname
++#pragma weak EVP_sha1
++#pragma weak EVP_sha256
++#pragma weak EVP_sha384
++#pragma weak EVP_sha512
++#pragma weak HMAC
++#pragma weak OBJ_nid2obj
++#pragma weak OBJ_nid2sn
++#pragma weak OBJ_sn2nid
++#pragma weak OBJ_txt2obj
++#pragma weak OPENSSL_sk_new_null
++#pragma weak OPENSSL_sk_num
++#pragma weak OPENSSL_sk_pop_free
++#pragma weak OPENSSL_sk_push
++#pragma weak OPENSSL_sk_value
++#pragma weak OSSL_EC_curve_nid2name
++#pragma weak OSSL_PARAM_BLD_free
++#pragma weak OSSL_PARAM_BLD_new
++#pragma weak OSSL_PARAM_BLD_push_BN
++#pragma weak OSSL_PARAM_BLD_push_octet_string
++#pragma weak OSSL_PARAM_BLD_push_uint
++#pragma weak OSSL_PARAM_BLD_push_utf8_string
++#pragma weak OSSL_PARAM_BLD_to_param
++#pragma weak OSSL_PARAM_construct_BN
++#pragma weak OSSL_PARAM_construct_end
++#pragma weak OSSL_PARAM_construct_octet_string
++#pragma weak OSSL_PARAM_construct_utf8_string
++#pragma weak OSSL_PARAM_free
++#pragma weak OSSL_PROVIDER_try_load
++#pragma weak OSSL_STORE_INFO_free
++#pragma weak OSSL_STORE_INFO_get1_CERT
++#pragma weak OSSL_STORE_INFO_get1_PKEY
++#pragma weak OSSL_STORE_close
++#pragma weak OSSL_STORE_expect
++#pragma weak OSSL_STORE_load
++#pragma weak OSSL_STORE_open
++#pragma weak PEM_read_PUBKEY
++#pragma weak PEM_read_PrivateKey
++#pragma weak PEM_read_X509
++#pragma weak PEM_read_bio_PrivateKey
++#pragma weak PEM_read_bio_X509
++#pragma weak PEM_write
++#pragma weak PEM_write_PUBKEY
++#pragma weak PEM_write_PrivateKey
++#pragma weak PEM_write_X509
++#pragma weak PKCS5_PBKDF2_HMAC
++#pragma weak PKCS7_ATTR_SIGN_it
++#pragma weak PKCS7_SIGNER_INFO_free
++#pragma weak PKCS7_SIGNER_INFO_new
++#pragma weak PKCS7_SIGNER_INFO_set
++#pragma weak PKCS7_add0_attrib_signing_time
++#pragma weak PKCS7_add1_attrib_digest
++#pragma weak PKCS7_add_attrib_content_type
++#pragma weak PKCS7_add_attrib_smimecap
++#pragma weak PKCS7_add_certificate
++#pragma weak PKCS7_add_signed_attribute
++#pragma weak PKCS7_add_signer
++#pragma weak PKCS7_content_new
++#pragma weak PKCS7_ctrl
++#pragma weak PKCS7_dataFinal
++#pragma weak PKCS7_dataInit
++#pragma weak PKCS7_free
++#pragma weak PKCS7_get_signer_info
++#pragma weak PKCS7_new
++#pragma weak PKCS7_set_content
++#pragma weak PKCS7_set_type
++#pragma weak PKCS7_sign
++#pragma weak PKCS7_verify
++#pragma weak SHA512
++#pragma weak X509_ALGOR_free
++#pragma weak X509_ALGOR_set0
++#pragma weak X509_ATTRIBUTE_free
++#pragma weak X509_NAME_free
++#pragma weak X509_NAME_oneline
++#pragma weak X509_NAME_set
++#pragma weak X509_VERIFY_PARAM_set1_host
++#pragma weak X509_VERIFY_PARAM_set1_ip
++#pragma weak X509_VERIFY_PARAM_set_hostflags
++#pragma weak X509_free
++#pragma weak X509_get0_pubkey
++#pragma weak X509_get0_serialNumber
++#pragma weak X509_get_issuer_name
++#pragma weak X509_get_pubkey
++#pragma weak X509_get_signature_info
++#pragma weak X509_get_subject_name
++#pragma weak X509_gmtime_adj
++#pragma weak d2i_ASN1_OCTET_STRING
++#pragma weak d2i_ECDSA_SIG
++#pragma weak d2i_ECPKParameters
++#pragma weak d2i_PKCS7
++#pragma weak d2i_PUBKEY
++#pragma weak d2i_X509
++#pragma weak i2d_ASN1_INTEGER
++#pragma weak i2d_ECDSA_SIG
++#pragma weak i2d_PKCS7
++#pragma weak i2d_PKCS7_fp
++#pragma weak i2d_PUBKEY
++#pragma weak i2d_PublicKey
++#pragma weak i2d_X509
++#pragma weak i2d_X509_NAME
++#endif
++
++
+ #if HAVE_OPENSSL
+ #  include <openssl/kdf.h>
+ #  include <openssl/provider.h>
+diff --git a/src/shared/libmount-util.c b/src/shared/libmount-util.c
+index 90349e3..18f8ca4 100644
+--- a/src/shared/libmount-util.c
++++ b/src/shared/libmount-util.c
+@@ -149,6 +149,45 @@ int dlopen_libmount(int log_level) {
+ 
+         LIBMOUNT_NOTE(suggested);
+ 
++#ifdef __wasm__
++        /* Static wasm build: there is no dynamic loader, so bind the libmount entry points at link time. */
++        if (libmount_dl)
++                return 0;
++        libmount_dl = (void*) &libmount_dl; /* non-NULL marker: "loaded" */
++                sym_mnt_free_iter = mnt_free_iter;
++                sym_mnt_free_table = mnt_free_table;
++                sym_mnt_fs_get_fs_options = mnt_fs_get_fs_options;
++                sym_mnt_fs_get_fstype = mnt_fs_get_fstype;
++                sym_mnt_fs_get_id = mnt_fs_get_id;
++                sym_mnt_fs_get_option = mnt_fs_get_option;
++                sym_mnt_fs_get_options = mnt_fs_get_options;
++                sym_mnt_fs_get_passno = mnt_fs_get_passno;
++                sym_mnt_fs_get_propagation = mnt_fs_get_propagation;
++                sym_mnt_fs_get_source = mnt_fs_get_source;
++                sym_mnt_fs_get_target = mnt_fs_get_target;
++                sym_mnt_fs_get_vfs_options = mnt_fs_get_vfs_options;
++                sym_mnt_get_builtin_optmap = mnt_get_builtin_optmap;
++                sym_mnt_init_debug = mnt_init_debug;
++                sym_mnt_monitor_enable_kernel = mnt_monitor_enable_kernel;
++                sym_mnt_monitor_enable_userspace = mnt_monitor_enable_userspace;
++                sym_mnt_monitor_get_fd = mnt_monitor_get_fd;
++                sym_mnt_monitor_next_change = mnt_monitor_next_change;
++                sym_mnt_new_iter = mnt_new_iter;
++                sym_mnt_new_monitor = mnt_new_monitor;
++                sym_mnt_new_table = mnt_new_table;
++                sym_mnt_optstr_get_flags = mnt_optstr_get_flags;
++                sym_mnt_table_find_devno = mnt_table_find_devno;
++                sym_mnt_table_find_target = mnt_table_find_target;
++                sym_mnt_table_next_child_fs = mnt_table_next_child_fs;
++                sym_mnt_table_next_fs = mnt_table_next_fs;
++                sym_mnt_table_parse_file = mnt_table_parse_file;
++                sym_mnt_table_parse_mtab = mnt_table_parse_mtab;
++                sym_mnt_table_parse_stream = mnt_table_parse_stream;
++                sym_mnt_table_parse_swaps = mnt_table_parse_swaps;
++                sym_mnt_unref_monitor = mnt_unref_monitor;
++        return 1;
++#endif
++
+         return dlopen_many_sym_or_warn(
+                         &libmount_dl,
+                         "libmount.so.1",
+diff --git a/src/shared/pager.c b/src/shared/pager.c
+index e83db48..48055a6 100644
+--- a/src/shared/pager.c
++++ b/src/shared/pager.c
+@@ -103,6 +103,12 @@ void pager_open(PagerFlags flags) {
+         if (flags & PAGER_DISABLE)
+                 return;
+ 
++#ifdef __wasm__
++        /* The pager is a forked child (stdout is piped into it); fork() does not exist on this no-MMU platform,
++         * so behave as if --no-pager was given. */
++        return;
++#endif
++
+         if (pidref_is_set(&pager_pidref))
+                 return;
+ 
+diff --git a/src/shared/pam-util.c b/src/shared/pam-util.c
+index 7fd6cd0..8d8e683 100644
+--- a/src/shared/pam-util.c
++++ b/src/shared/pam-util.c
+@@ -393,6 +393,34 @@ int dlopen_libpam(int log_level) {
+ 
+         LIBPAM_NOTE(suggested);
+ 
++#ifdef __wasm__
++        /* Static wasm build: libpam is linked in (with a static module registry); bind entry points directly. */
++        if (libpam_dl)
++                return 0;
++        libpam_dl = (void*) &libpam_dl;
++                sym_pam_acct_mgmt = pam_acct_mgmt;
++                sym_pam_close_session = pam_close_session;
++                sym_pam_end = pam_end;
++                sym_pam_get_authtok_noverify = pam_get_authtok_noverify;
++                sym_pam_get_authtok_verify = pam_get_authtok_verify;
++                sym_pam_get_data = pam_get_data;
++                sym_pam_get_item = pam_get_item;
++                sym_pam_get_user = pam_get_user;
++                sym_pam_getenv = pam_getenv;
++                sym_pam_getenvlist = pam_getenvlist;
++                sym_pam_open_session = pam_open_session;
++                sym_pam_prompt = pam_prompt;
++                sym_pam_putenv = pam_putenv;
++                sym_pam_set_data = pam_set_data;
++                sym_pam_set_item = pam_set_item;
++                sym_pam_setcred = pam_setcred;
++                sym_pam_start = pam_start;
++                sym_pam_strerror = pam_strerror;
++                sym_pam_syslog = pam_syslog;
++                sym_pam_vsyslog = pam_vsyslog;
++        return 1;
++#endif
++
+         return dlopen_many_sym_or_warn(
+                         &libpam_dl,
+                         "libpam.so.0",
+diff --git a/src/shared/ssl-util.c b/src/shared/ssl-util.c
+index 43ef5a6..912a2b4 100644
+--- a/src/shared/ssl-util.c
++++ b/src/shared/ssl-util.c
+@@ -4,6 +4,35 @@
+ #include "ssl-util.h"
+ #include "strv.h"
+ 
++#ifdef __wasm__
++/* Static wasm build: OpenSSL is bound at link time. The references are weak so that binaries which do not link libcrypto/libssl
++ * (everything except systemd-resolved) still link; wasm_openssl_linked tells whether the library was really pulled in. */
++extern int __wasm_openssl_linked __attribute__((weak));
++#pragma weak SSL_ctrl
++#pragma weak SSL_CTX_ctrl
++#pragma weak SSL_CTX_free
++#pragma weak SSL_CTX_new
++#pragma weak SSL_CTX_set_default_verify_paths
++#pragma weak SSL_CTX_set_options
++#pragma weak SSL_do_handshake
++#pragma weak SSL_free
++#pragma weak SSL_get_error
++#pragma weak SSL_get_wbio
++#pragma weak SSL_get0_param
++#pragma weak SSL_get1_session
++#pragma weak SSL_new
++#pragma weak SSL_read
++#pragma weak SSL_SESSION_free
++#pragma weak SSL_set_bio
++#pragma weak SSL_set_connect_state
++#pragma weak SSL_set_session
++#pragma weak SSL_set_verify
++#pragma weak SSL_shutdown
++#pragma weak SSL_write
++#pragma weak TLS_client_method
++#endif
++
++
+ #if HAVE_OPENSSL
+ 
+ DLSYM_PROTOTYPE(SSL_ctrl) = NULL;
+@@ -39,6 +68,39 @@ int dlopen_libssl(int log_level) {
+ 
+         LIBSSL_NOTE(suggested);
+ 
++#ifdef __wasm__
++        if (!&__wasm_openssl_linked) {
++                log_full(log_level, "OpenSSL is not linked into this binary");
++                return -EOPNOTSUPP;
++        }
++        if (libssl_dl)
++                return 0;
++        libssl_dl = (void*) &libssl_dl;
++        sym_SSL_ctrl = SSL_ctrl;
++        sym_SSL_CTX_ctrl = SSL_CTX_ctrl;
++        sym_SSL_CTX_free = SSL_CTX_free;
++        sym_SSL_CTX_new = SSL_CTX_new;
++        sym_SSL_CTX_set_default_verify_paths = SSL_CTX_set_default_verify_paths;
++        sym_SSL_CTX_set_options = SSL_CTX_set_options;
++        sym_SSL_do_handshake = SSL_do_handshake;
++        sym_SSL_free = SSL_free;
++        sym_SSL_get_error = SSL_get_error;
++        sym_SSL_get_wbio = SSL_get_wbio;
++        sym_SSL_get0_param = SSL_get0_param;
++        sym_SSL_get1_session = SSL_get1_session;
++        sym_SSL_new = SSL_new;
++        sym_SSL_read = SSL_read;
++        sym_SSL_SESSION_free = SSL_SESSION_free;
++        sym_SSL_set_bio = SSL_set_bio;
++        sym_SSL_set_connect_state = SSL_set_connect_state;
++        sym_SSL_set_session = SSL_set_session;
++        sym_SSL_set_verify = SSL_set_verify;
++        sym_SSL_shutdown = SSL_shutdown;
++        sym_SSL_write = SSL_write;
++        sym_TLS_client_method = TLS_client_method;
++        return 1;
++#endif
++
+         FOREACH_STRING(soname, "libssl.so.4", "libssl.so.3") {
+                 r = dlopen_many_sym_or_warn(
+                                 &libssl_dl,
+diff --git a/src/shared/udev-util.c b/src/shared/udev-util.c
+index c06c0c0..1f12424 100644
+--- a/src/shared/udev-util.c
++++ b/src/shared/udev-util.c
+@@ -441,6 +441,11 @@ bool udev_available(void) {
+         if (cached_udev_availability >= 0)
+                 return cached_udev_availability;
+ 
++#ifdef __wasm__
++        /* No udevd on this platform (its workers need fork()); behave like a container: do not wait for udev. */
++        return (cached_udev_availability = false);
++#endif
++
+         return (cached_udev_availability = (path_is_read_only_fs("/sys/") <= 0));
+ }
+ 
+diff --git a/src/sysext/sysext.c b/src/sysext/sysext.c
+index dde07f9..21f65e2 100644
+--- a/src/sysext/sysext.c
++++ b/src/sysext/sysext.c
+@@ -2014,6 +2014,12 @@ static int unmerge(const Context *c) {
+         if (r < 0)
+                 return r;
+ 
++#ifdef __wasm__
++        /* See merge(): no fork(), so unmerge in the host mount namespace. */
++        r = unmerge_subprocess(c, "/run/systemd/sysext");
++        if (r < 0)
++                return r;
++#else
+         r = pidref_safe_fork(
+                         "(sd-unmerge)",
+                         FORK_WAIT|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS,
+@@ -2030,6 +2036,7 @@ static int unmerge(const Context *c) {
+ 
+                 _exit(r < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
+         }
++#endif
+ 
+         if (need_to_reload) {
+                 r = daemon_reload();
+@@ -2668,6 +2675,16 @@ static int merge(const Context *c, Hashmap *images) {
+         if (r < 0)
+                 log_warning_errno(r, "Failed to read metadata of the merged extensions, ignoring: %m");
+ 
++#ifdef __wasm__
++        /* no fork() on no-MMU wasm: merge in the host mount namespace */
++        r = merge_subprocess(c, images, "/run/systemd/sysext");
++        if (r < 0)
++                return log_error_errno(r, "Failed to merge hierarchies: %m");
++        if (r == MERGE_NOTHING_FOUND)
++                return 0;
++        if (r == MERGE_SKIP_REFRESH)
++                return 1;
++#else
+         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+         r = pidref_safe_fork("(sd-merge)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
+         if (r < 0)
+@@ -2701,6 +2718,7 @@ static int merge(const Context *c, Hashmap *images) {
+                 /* The old extensions may be unmerged already at this point, without their units being
+                  * handled. The atomic refresh will solve this by leaving the old extensions alive. */
+                 return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Failed to merge hierarchies");
++#endif
+ 
+         /* Add what the extensions that are merged now ask for. On failure we still handle what we got
+          * so far, because the metadata of the replaced extensions is gone by now. */
+diff --git a/src/systemd/sd-dlopen.h b/src/systemd/sd-dlopen.h
+index 1d9e0b8..d0bd8bc 100644
+--- a/src/systemd/sd-dlopen.h
++++ b/src/systemd/sd-dlopen.h
+@@ -160,6 +160,14 @@ extern "C" {
+         );                                                                                                                      \
+         __asm__ volatile ("" : : "r" (&__sd_dlopen_anchor_##tag))
+ 
++#ifdef __wasm__
++/* wasm objects have no ELF notes/sections: make the note macros no-ops. */
++#  undef _SD_ELF_NOTE_DLOPEN
++#  undef _SD_ELF_NOTE_DLOPEN_ANCHORED
++#  define _SD_ELF_NOTE_DLOPEN(json) _Static_assert(1, "no ELF notes on wasm")
++#  define _SD_ELF_NOTE_DLOPEN_ANCHORED(tag, json) _Static_assert(1, "no ELF notes on wasm")
++#endif
++
+ #define _SD_SONAME_ARRAY1(a) "[\\\"" a "\\\"]"
+ #define _SD_SONAME_ARRAY2(a, b) "[\\\"" a "\\\",\\\"" b "\\\"]"
+ #define _SD_SONAME_ARRAY3(a, b, c) "[\\\"" a "\\\",\\\"" b "\\\",\\\"" c "\\\"]"

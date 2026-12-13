@@ -1,0 +1,95 @@
+#!/bin/sh
+# sysext-load NAME SOURCE [SHA256] : load SOURCE (path or http(s) URL; newc .cpio or .tar, optionally .xz .gz .bz2 .zst)
+# as extension NAME. usr/ and opt/ are merged by systemd-sysext, etc/ by systemd-confext; other top-level entries are skipped.
+# Later names win (zz-update overrides aa-base). The base system image is refused.
+# With SHA256 the archive is verified first (there is no dm-verity/signature here). Units are NOT started for you.
+die() { echo "sysext-load: $*" >&2; exit 1; }
+[ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: sysext-load NAME SOURCE [SHA256]" >&2; exit 2; }
+N=$1; SRC=$2; SHA=$3
+# a leading dot is refused: "." and ".." would point outside the extension directory
+case $N in ''|.*|*[!A-Za-z0-9._+-]*) echo "bad extension name: $N" >&2; exit 2;; esac
+E=${SYSEXT_DIR:-/run/extensions}/$N; C=${CONFEXT_DIR:-/run/confexts}/$N
+W=/run/sysext-stage/$N.$$; A=/tmp/sysext-$N.$$
+trap 'rm -rf "$W" "$A" "$A.raw"' EXIT
+trap 'exit 1' INT TERM HUP
+mkdir -p "$W/tree" || exit 1
+
+name=$SRC
+case $SRC in
+  http://*|https://*) name=${SRC%%[?#]*}; curl -fsSL -o "$A" "$SRC" || die "download failed: $SRC";;
+  *) cp "$SRC" "$A" || exit 1;;
+esac
+[ -z "$SHA" ] || echo "$SHA  $A" | sha256sum -c >/dev/null 2>&1 || die "sha256 mismatch for $SRC: refusing to load"
+
+case $name in
+  *.xz|*.lzma) xzcat "$A";; *.gz|*.tgz) zcat "$A";; *.bz2) bzcat "$A";; *.zst) zstd -dc "$A";; *) cat "$A";;
+esac > "$A.raw" || die "cannot decompress $SRC"
+case $name in
+  *.cpio*) list() { cpio -t < "$A.raw" 2>/dev/null; }; unpack() { (cd "$W/tree" && cpio -idm < "$A.raw" 2>"$W/err") || { cat "$W/err" >&2; return 1; }; };;
+  *.tar*|*.tgz) list() { tar -tf "$A.raw"; }; unpack() { tar -xf "$A.raw" -C "$W/tree"; };;
+  *) die "unknown archive type (use .cpio or .tar)";;
+esac
+list > "$W/list" && [ -s "$W/list" ] || die "cannot read $SRC (cpio must be newc or crc format)"
+# BusyBox cpio follows "../" out of the target directory, so check names before extracting
+! grep -qE '(^/|(^|/)\.\.(/|$))' "$W/list" || die "archive has absolute or ../ paths: refusing"
+! sed 's#^\./##' "$W/list" | grep -qxE 'init|usr/lib/systemd/systemd' || die "this looks like the base system image, not an extension"
+unpack || die "unpacking $SRC failed"
+
+T=$W/tree; usr=; etc=
+for d in usr opt etc; do [ ! -L "$T/$d" ] || die "$d/ is a symlink in the archive: refusing"; done
+{ [ -d "$T/usr" ] || [ -d "$T/opt" ]; } && usr=1
+[ -d "$T/etc" ] && etc=1
+[ -n "$usr$etc" ] || die "archive contains no usr/, opt/ or etc/"
+for p in "$T"/* "$T"/.[!.]*; do
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    case ${p##*/} in usr|opt|etc) ;; *) echo "warning: ${p##*/}/ is skipped (only usr/, opt/ and etc/ are merged)" >&2;; esac
+done
+
+if [ -n "$usr" ]; then
+    mkdir -p "$W/sysext/usr/lib/extension-release.d"
+    for d in usr opt; do [ ! -d "$T/$d" ] || cp -a "$T/$d/." "$W/sysext/$d" || die "out of space in /run?"; done
+    R=$W/sysext/usr/lib/extension-release.d/extension-release.$N
+    [ -f "$R" ] || echo ID=_any > "$R"
+fi
+if [ -n "$etc" ]; then
+    mkdir -p "$W/confext" && cp -a "$T/etc" "$W/confext/etc" && mkdir -p "$W/confext/etc/extension-release.d" || die "out of space in /run?"
+    R=$W/confext/etc/extension-release.d/extension-release.$N
+    [ -f "$R" ] || echo ID=_any > "$R"
+    U=/var/lib/extensions.mutable/etc
+    (cd "$T/etc" && find . ! -type d) | while read -r f; do
+        f=${f#./}
+        if [ -e "$U/$f" ] || [ -L "$U/$f" ]; then echo "warning: /etc/$f was edited locally; your copy stays, the archive's is hidden" >&2
+        else case $f in passwd|group|shadow) echo "warning: /etc/$f from the archive replaces the current one" >&2;; esac; fi
+    done
+fi
+
+# swap in by rename, so a failed load never destroys the version that is already merged
+mkdir -p "${E%/*}" "${C%/*}" "$W/old"
+[ ! -e "$E" ] || mv "$E" "$W/old/sysext"
+[ ! -e "$C" ] || mv "$C" "$W/old/confext"
+[ -z "$usr" ] || mv "$W/sysext" "$E"
+[ -z "$etc" ] || mv "$W/confext" "$C"
+
+rollback() {
+    rm -rf "$E" "$C"
+    [ ! -e "$W/old/sysext" ] || mv "$W/old/sysext" "$E"
+    [ ! -e "$W/old/confext" ] || mv "$W/old/confext" "$C"
+    sysext-refresh
+    die "$1; previous state restored"
+}
+merged() { systemd-$1 status --json=short 2>/dev/null | grep -qF "\"$N\""; }
+sysext-refresh || rollback "merge failed"
+# systemd silently skips an extension whose extension-release does not match
+[ -z "$usr" ] || merged sysext || rollback "$N was not merged into /usr (check its extension-release ID=)"
+[ -z "$etc" ] || merged confext || rollback "$N was not merged into /etc (check its extension-release ID=)"
+
+# make systemd notice what arrived
+systemctl daemon-reload
+# sysusers is not run: it copies passwd/shadow into the upper layer, where they outlive sysext-unload
+for f in "$T"/usr/lib/sysusers.d/*.conf "$T"/etc/sysusers.d/*.conf; do [ ! -e "$f" ] || echo "note: users not created; run: systemd-sysusers ${f##*/} (they stay after unload)"; done
+for f in "$T"/usr/lib/tmpfiles.d/*.conf "$T"/etc/tmpfiles.d/*.conf; do [ ! -e "$f" ] || systemd-tmpfiles --create "${f##*/}"; done
+[ ! -d "$T/etc/systemd/network" ] && [ ! -d "$T/usr/lib/systemd/network" ] || networkctl reload
+for f in "$T"/etc/systemd/system/*.wants/* "$T"/usr/lib/systemd/system/*.wants/*; do
+    [ ! -L "$f" ] && [ ! -e "$f" ] || echo "note: not started; run: systemctl start ${f##*/}"
+done
+sysext-list

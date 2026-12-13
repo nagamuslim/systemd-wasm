@@ -1,0 +1,12 @@
+#!/bin/sh
+# sysext-unload NAME : remove extension NAME (both its /usr,/opt and /etc parts) and re-merge.
+# Your own edits stay in the tmpfs upper layer. Already-running units are not stopped.
+[ $# -eq 1 ] || { echo "usage: sysext-unload NAME" >&2; exit 2; }
+case $1 in ''|.*|*[!A-Za-z0-9._+-]*) echo "bad extension name: $1" >&2; exit 2;; esac
+E=${SYSEXT_DIR:-/run/extensions}/$1; C=${CONFEXT_DIR:-/run/confexts}/$1
+[ -e "$E" ] || [ -e "$C" ] || { echo "sysext-unload: no extension named $1" >&2; exit 1; }
+rm -rf "$E" "$C"
+sysext-refresh || exit 1
+systemctl daemon-reload
+networkctl reload 2>/dev/null
+sysext-list

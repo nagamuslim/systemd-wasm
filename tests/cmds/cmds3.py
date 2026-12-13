@@ -1,0 +1,6 @@
+boot=out(); P("boot noise: HELLO/jtest lines:",len([l for l in boot.split("\n") if "HELLO-FROM" in l or "jtest" in l]))
+show("links", run("networkctl --no-pager list 2>&1 | head -8","L1",30))
+show("dns lookups (fresh, 4 names)", run("for h in pypi.org github.com files.pythonhosted.org example.org; do nslookup $h 2>&1 | grep -E '^Address: ' | tail -1; done","D1",60))
+show("resolved journal (expect no 10.88.0.1 / degraded)", run("journalctl -u systemd-resolved --no-pager 2>&1 | grep -c 'degraded'; journalctl -u systemd-resolved --no-pager 2>&1 | tail -3 | cut -c1-150","J1",30))
+show("failed units / masked fixtures", run("systemctl --failed --no-pager 2>&1 | head -3; systemctl is-enabled hello.service 2>&1 | head -1","F1",30))
+show("hostname + curl", run("hostnamectl --static 2>&1 | grep -v dbus; curl -sS -o /dev/null -w 'verify=%{ssl_verify_result} http=%{http_code}\\n' https://pypi.org/simple/six/","C1",60))

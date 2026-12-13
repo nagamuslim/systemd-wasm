@@ -1,0 +1,31 @@
+diff --git a/subtle-tls/src/stream.rs b/subtle-tls/src/stream.rs
+index 3035d5c..0f6a3d6 100644
+--- a/subtle-tls/src/stream.rs
++++ b/subtle-tls/src/stream.rs
+@@ -662,6 +662,12 @@ where
+             }
+         }
+ 
++        // A TLS record carries at most 16384 plaintext bytes (RFC 8446 section 5.1). Accept at most that much per
++        // call (a partial write is valid AsyncWrite behaviour; callers loop). Before this, a write larger than
++        // 16 KB became ONE oversized record, which the peer rejects ("packet length too long"), and above ~64 KB
++        // the 16-bit length field wrapped. Large uploads therefore killed the Tor channel.
++        let buf = &buf[..buf.len().min(crate::record::MAX_PLAINTEXT_SIZE)];
++
+         // Encrypt the new data and write it
+         // Encrypt using the record layer
+         let encrypted = match self
+@@ -689,9 +695,11 @@ where
+             }
+             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+             Poll::Pending => {
+-                // Buffer all for later
++                // The record is already encrypted (the AEAD sequence number advanced). Returning Pending would make
++                // the caller retry with the same bytes and encrypt/send them a second time (duplicated data).
++                // Keep the record, report the bytes as accepted, and let the next poll_write/poll_flush drain it.
+                 self.record_write_buffer = encrypted;
+-                Poll::Pending
++                Poll::Ready(Ok(buf.len()))
+             }
+         }
+     }

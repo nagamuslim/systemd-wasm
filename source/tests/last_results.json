@@ -1,0 +1,67 @@
+[
+ [
+  "kernel boots and PID1 starts the debug shell service",
+  true,
+  "running"
+ ],
+ [
+  "hello.service oneshot output reached the console",
+  true,
+  ""
+ ],
+ [
+  "systemctl --no-pager --no-ask-password talks to PID1 (version line)",
+  true,
+  "systemd 262 (262.2)"
+ ],
+ [
+  "PID1 is systemd in /init.scope",
+  true,
+  "systemd\n0::/init.scope"
+ ],
+ [
+  "4 units active",
+  true,
+  "active\nactive\nactive\nactive"
+ ],
+ [
+  "service process is in its own cgroup",
+  true,
+  "0::/system.slice/sleeper.service"
+ ],
+ [
+  "stop service -> inactive",
+  true,
+  "inactive"
+ ],
+ [
+  "start service again -> active (re-spawn via executor)",
+  true,
+  "active"
+ ],
+ [
+  "unit created at runtime + daemon-reload + oneshot run",
+  true,
+  "RUNTIME-UNIT-RAN\nResult=success\nExecMainStatus=0"
+ ],
+ [
+  "Restart=on-failure restarts a failing service (timer-driven)",
+  true,
+  "NRestarts=5"
+ ],
+ [
+  "systemctl --no-pager --no-ask-password kill terminates service",
+  true,
+  "inactive"
+ ],
+ [
+  "list-units works (sd-bus method call round trip)",
+  true,
+  "hello.service loaded active exited  hello oneshot\n\u25cf rs.service    loaded failed failed  rs.service\n  shell.service loaded active running Debug shell on the console"
+ ],
+ [
+  "cgroup memory accounting readable",
+  true,
+  "ControlGroup=/system.slice/shell.service\nMemoryCurrent=4456448"
+ ]
+]

@@ -1,0 +1,17 @@
+#!/bin/sh
+# sysext-apk NAME [apk options] PKG... : install apk packages into a REMOVABLE sysext layer instead of the live /usr.
+# Stages with the live apk database (so already-installed dependencies are not pulled again), keeps usr/ and opt/, and moves bin/ sbin/ lib/
+# under usr/ (this image has separate /bin /sbin /lib that sysext cannot layer). Files outside those (etc/, var/...) are reported, not layered.
+[ $# -ge 2 ] || { echo "usage: sysext-apk NAME [apk options] PKG..." >&2; exit 2; }
+N=$1; shift; S=/run/sysext-stage/$N; E=${SYSEXT_DIR:-/run/extensions}/$N
+case $N in ''|.*|*[!A-Za-z0-9._+-]*) echo "bad extension name" >&2; exit 2;; esac
+rm -rf "$S"; mkdir -p "$S/lib/apk" "$S/etc/apk" "$S/var/cache/apk"
+cp -a /lib/apk/db "$S/lib/apk/"; for f in arch world repositories; do [ -f /etc/apk/$f ] && cp /etc/apk/$f "$S/etc/apk/"; done; cp -a /etc/apk/keys "$S/etc/apk/" 2>/dev/null
+apk --root "$S" --no-scripts --no-cache add "$@" || { rm -rf "$S"; exit 1; }
+rm -rf "$E"; mkdir -p "$E/usr/lib/extension-release.d" "$E/opt"
+[ -d "$S/usr" ] && cp -a "$S/usr/." "$E/usr/"
+[ -d "$S/opt" ] && cp -a "$S/opt/." "$E/opt/"
+for d in bin sbin lib; do [ -d "$S/$d" ] && { mkdir -p "$E/usr/$d"; cp -a "$S/$d/." "$E/usr/$d/"; }; done
+rm -rf "$E/usr/lib/apk" "$E/usr/lib/extension-release.d"; mkdir -p "$E/usr/lib/extension-release.d"; echo ID=_any > "$E/usr/lib/extension-release.d/extension-release.$N"
+for d in etc var root home; do [ -d "$S/$d" ] && [ -n "$(find "$S/$d" -type f ! -path "$S/etc/apk/*" ! -path "$S/lib/apk/*" ! -path "$S/var/cache/*" 2>/dev/null | head -1)" ] && echo "warning: package files under /$d are NOT layered (sysext covers /usr and /opt)" >&2; done
+rm -rf "$S"; sysext-refresh; sysext-list

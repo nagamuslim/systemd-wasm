@@ -1,0 +1,137 @@
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index b6f1490a7..bc896de74 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -2,6 +2,7 @@ config WASM
+ 	def_bool y
+ 	select ARCH_HAS_SYSCALL_WRAPPER
+ 	select ARCH_HAS_MEMBLOCK_MATERIALIZE
++	select HAVE_EXIT_THREAD
+ 	select ARCH_WANTS_BUDDY_ALLOCATOR_BOTTOM_UP
+ 	select ARCH_NO_PREEMPT
+ 	select ARCH_NO_SWAP
+diff --git a/arch/wasm/include/asm/thread_info.h b/arch/wasm/include/asm/thread_info.h
+index 7470abdb3..84196a986 100644
+--- a/arch/wasm/include/asm/thread_info.h
++++ b/arch/wasm/include/asm/thread_info.h
+@@ -21,6 +21,8 @@ struct mm_struct;
+ #define THREAD_SIZE (PAGE_SIZE << THREAD_SIZE_ORDER)
+ #define THREAD_SHIFT (PAGE_SHIFT << THREAD_SIZE_ORDER)
+ 
++struct task_bootstrap_args;
++
+ struct thread_info {
+ 	unsigned long flags;
+ 	unsigned long syscall_work; /* SYSCALL_WORK_ flags */
+@@ -33,6 +35,12 @@ struct thread_info {
+ 	const struct kernel_siginfo *active_siginfo;
+ 	/* Counts execs that replaced this task's user instance. */
+ 	unsigned int exec_count;
++	/*
++	 * Set by copy_thread() while the child's host worker is spawned but has not
++	 * yet been given a cpu. exit_thread() uses it to cancel that worker when
++	 * the fork fails after copy_thread().
++	 */
++	struct task_bootstrap_args *bootstrap;
+ };
+ 
+ #ifndef current_thread_info
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index 38e03e1f4..f252c8ac6 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -3,6 +3,7 @@
+ #include <asm/remote_vm.h>
+ #include <asm/sysmem.h>
+ #include <asm/wasm_imports.h>
++#include <linux/delay.h>
+ #include <linux/entry-common.h>
+ #include <linux/sched.h>
+ #include <linux/sched/task_stack.h>
+@@ -12,6 +13,8 @@ struct task_bootstrap_args {
+ 	struct task_struct *task;
+ 	int (*fn)(void *);
+ 	void *fn_arg;
++	atomic_t cancel; /* set by exit_thread(): fork failed, worker must stop */
++	atomic_t acked;  /* set by the worker once it will never touch the task again */
+ };
+ 
+ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
+@@ -20,6 +23,7 @@ int arch_dup_task_struct(struct task_struct *dst, struct task_struct *src)
+ 	atomic_set(&task_thread_info(dst)->running_cpu, WASM_CPU_PARKED);
+ 	task_thread_info(dst)->context_mm = NULL;
+ 	task_thread_info(dst)->active_siginfo = NULL;
++	task_thread_info(dst)->bootstrap = NULL;
+ 	return 0;
+ }
+ 
+@@ -117,6 +121,11 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
+ 
+ 	// if we don't currently have a cpu, wait for one
+ 	for (;;) {
++		/* fork failed after copy_thread(): stop without touching the (soon freed) task */
++		if (unlikely(atomic_read(&args->cancel))) {
++			atomic_set(&args->acked, 1);
++			wasm_kernel_halt_worker();
++		}
+ 		cpu = atomic_read(&info->running_cpu);
+ 		if (cpu >= 0)
+ 			break;
+@@ -146,6 +155,7 @@ static void noinline_for_stack task_entry_inner(struct task_bootstrap_args *args
+ 	set_current_task(task);
+ 	wasm_service_remote_request(task);
+ 
++	WRITE_ONCE(info->bootstrap, NULL);
+ 	kfree(args);
+ 
+ 	// early_printk(
+@@ -205,6 +215,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 	bootstrap_args->fn = args->fn;
+ 	bootstrap_args->fn_arg = args->fn_arg;
+ 	bootstrap_args->task = p;
++	WRITE_ONCE(task_thread_info(p)->bootstrap, bootstrap_args);
+ 
+ 	name_len = snprintf(name, ARRAY_SIZE(name), "%s (%d)", p->comm, p->pid);
+ 
+@@ -217,9 +228,41 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 	ret = wasm_kernel_spawn_worker(&task_entry, bootstrap_args, name,
+ 				       name_len, user_memory);
+ 	if (ret) {
++		WRITE_ONCE(task_thread_info(p)->bootstrap, NULL);
+ 		kfree(bootstrap_args);
+ 		return ret;
+ 	}
+ 
+ 	return 0;
+ }
++
++/*
++ * Called for a normal exit (tsk == current) and when copy_process() fails after
++ * copy_thread() succeeded (tsk is a never-run child). In the failure case the
++ * host worker spawned by copy_thread() is still parked waiting for a cpu and
++ * would otherwise keep reading the freed task (and leak a host worker).
++ */
++void exit_thread(struct task_struct *tsk)
++{
++	struct thread_info *info = task_thread_info(tsk);
++	struct task_bootstrap_args *args;
++	int i;
++
++	if (tsk == current)
++		return;
++
++	args = READ_ONCE(info->bootstrap);
++	if (!args)
++		return;
++	WRITE_ONCE(info->bootstrap, NULL);
++
++	atomic_set(&args->cancel, 1);
++	for (i = 0; i < 5000 && !atomic_read(&args->acked); i++) {
++		__builtin_wasm_memory_atomic_notify(&info->running_cpu.counter, 1);
++		msleep(1);
++	}
++	if (atomic_read(&args->acked))
++		kfree(args);
++	else
++		pr_warn("wasm: worker of failed fork (%s) did not stop; leaking it\n", tsk->comm);
++}

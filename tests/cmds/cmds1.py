@@ -1,0 +1,8 @@
+show("hostname", run("hostname; cat /etc/hostname; hostnamectl 2>&1 | head -8","H1",30))
+show("networkd eth0", run("networkctl --no-pager status eth0 2>&1 | head -16","N1",30))
+show("resolv.conf", run("ls -l /etc/resolv.conf; cat /etc/resolv.conf | grep -v '^#' | head -5","R1",20))
+show("resolvectl status", run("resolvectl status 2>&1 | head -22","R2",30))
+show("resolvectl query (twice, 2nd should be cached)", run("resolvectl query pypi.org 2>&1 | head -5; resolvectl query pypi.org 2>&1 | grep -iE 'cache|network|Information' | head -3","R3",40))
+show("nslookup via stub", run("nslookup github.com 2>&1 | head -8","R4",30))
+show("systemd/sysext/usr", run("systemd-sysext status 2>&1 | tail -2; touch /usr/.w && rm /usr/.w && echo USR_WRITABLE || echo USR_READONLY; systemctl --failed --no-pager 2>&1 | head -4","S1",30))
+show("units", run("systemctl is-active systemd-resolved systemd-networkd systemd-hostnamed dbus 2>&1","U1",20))

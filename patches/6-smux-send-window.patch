@@ -1,0 +1,64 @@
+diff --git a/webtor/src/smux.rs b/webtor/src/smux.rs
+index cad2368..865b431 100644
+--- a/webtor/src/smux.rs
++++ b/webtor/src/smux.rs
+@@ -14,7 +14,7 @@ use crate::error::{Result, TorError};
+ use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+ use std::io;
+ use std::pin::Pin;
+-use std::task::{Context, Poll};
++use std::task::{Context, Poll, Waker};
+ use tracing::{debug, trace, warn};
+ 
+ /// SMUX protocol version
+@@ -195,6 +195,8 @@ struct SmuxState {
+     syn_sent: bool,
+     /// Whether we've received SYN
+     syn_received: bool,
++    /// Writer parked because the peer's receive window is full (woken when a UPD arrives)
++    write_waker: Option<Waker>,
+ }
+ 
+ impl SmuxState {
+@@ -209,6 +211,7 @@ impl SmuxState {
+             peer_window: DEFAULT_WINDOW,
+             syn_sent: false,
+             syn_received: false,
++            write_waker: None,
+         }
+     }
+ 
+@@ -600,6 +603,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for SmuxStream<S> {
+                                 );
+                                 self.state.peer_consumed = update.consumed;
+                                 self.state.peer_window = update.window;
++                                if let Some(w) = self.state.write_waker.take() {
++                                    w.wake();
++                                }
+                             }
+                             continue;
+                         }
+@@ -655,10 +661,20 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for SmuxStream<S> {
+         cx: &mut Context<'_>,
+         buf: &[u8],
+     ) -> Poll<io::Result<usize>> {
+-        // Check flow control
+-        if !self.state.can_send(buf.len()) {
+-            // For now, just try anyway - proper impl would wait
++        // smux v2 flow control: never have more than `peer_window` unacknowledged bytes in flight.
++        // Accept only what fits (a partial write is valid AsyncWrite behaviour) and park until the peer's
++        // UPD frame (handled in poll_read) opens the window again. Without this, uploads larger than the
++        // window (65535 B by default) make a strict peer drop the whole session.
++        if buf.is_empty() {
++            return Poll::Ready(Ok(0));
++        }
++        let inflight = self.state.self_write.wrapping_sub(self.state.peer_consumed);
++        let avail = self.state.peer_window.saturating_sub(inflight) as usize;
++        if avail == 0 {
++            self.state.write_waker = Some(cx.waker().clone());
++            return Poll::Pending;
+         }
++        let buf = &buf[..buf.len().min(avail).min(u16::MAX as usize)];
+ 
+         // NOTE: We encode the entire frame and expect it to be written atomically.
+         // Partial writes will return WriteZero error. This is acceptable because:

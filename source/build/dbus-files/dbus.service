@@ -1,0 +1,10 @@
+[Unit]
+Description=D-Bus System Message Bus
+Requires=dbus.socket
+After=dbus.socket
+[Service]
+Type=simple
+ExecStart=/usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile
+TTYPath=/dev/console
+StandardOutput=tty
+StandardError=tty

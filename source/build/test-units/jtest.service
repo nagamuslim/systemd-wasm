@@ -1,0 +1,10 @@
+[Unit]
+Description=stdout via journal
+After=systemd-journald.socket
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/bin:/usr/bin
+StandardOutput=journal
+SyslogIdentifier=jtest
+ExecStart=/bin/echo JOURNAL-STDOUT-OK

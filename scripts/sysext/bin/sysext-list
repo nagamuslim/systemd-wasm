@@ -1,0 +1,5 @@
+#!/bin/sh
+# sysext-list : what is merged into /usr, /opt (sysext) and /etc (confext)
+for t in sysext confext; do systemd-$t status 2>&1 | grep -v '(pager)'; done
+echo "dirs in ${SYSEXT_DIR:-/run/extensions}: $(ls ${SYSEXT_DIR:-/run/extensions} 2>/dev/null | tr '\n' ' ')"
+echo "dirs in ${CONFEXT_DIR:-/run/confexts}: $(ls ${CONFEXT_DIR:-/run/confexts} 2>/dev/null | tr '\n' ' ')"

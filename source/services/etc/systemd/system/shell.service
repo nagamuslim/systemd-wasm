@@ -1,0 +1,10 @@
+[Unit]
+Description=Debug shell on the console
+[Service]
+Type=simple
+ExecStart=/bin/sh
+Environment=PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root PS1=SD#
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console

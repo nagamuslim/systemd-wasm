@@ -1,0 +1,4 @@
+show("networkd restart -> can resolvectl set DoT now?", run("systemctl restart systemd-networkd 2>&1 | head -2; sleep 3; networkctl --no-pager status eth0 2>&1 | grep -E 'State:|DNS:'; resolvectl dnsovertls eth0 opportunistic 2>&1 | head -2; echo '(no error above = setters work)'","D1",60))
+show("openssl s_client to DoT server by literal IP, cert verified against loop.test", run("echo | openssl s_client -connect 203.0.113.9:853 -verify_hostname loop.test -verify_return_error 2>&1 | grep -E 'Verification|Verify return|Protocol|Cipher is' | head -4","D2",60))
+show("python ssl DoT query via literal IP (full DNS answer over TLS)", run("curl -sS https://loop.test/dot_test.py | python3 - 203.0.113.9 loop.test 2>&1 | tail -3","D3",90))
+show("wrong server name must fail verification", run("curl -sS https://loop.test/dot_test.py | python3 - 203.0.113.9 other.test 2>&1 | tail -1 | cut -c1-120","D4",60))
