@@ -1,0 +1,13 @@
+[Unit]
+Description=Runit service supervision (runit-run style, BusyBox)
+
+[Service]
+ExecStart=/etc/runit/runsvdir-start
+KillSignal=SIGHUP
+KillMode=process
+Restart=always
+ExecStop=/usr/lib/runit/runsvdir-exec-stop
+SuccessExitStatus=111
+
+[Install]
+WantedBy=multi-user.target

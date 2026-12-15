@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""build_base.py [ROOT]  rebuilds web/initramfs-systemd3.cpio.xz and overlays from source/images + inputs/"""
+"""build_base.py [ROOT] [--no-extras]  rebuilds web/initramfs-systemd3.cpio.xz and overlays from source/images + inputs/
+(--no-extras skips inputs/extra-sdextras.cpio.xz and inputs/extra-busybox-runit.cpio.xz, see scripts/make_extras_overlays.py)"""
 import lzma, os, stat, subprocess, sys
 
 def read(path):
@@ -29,7 +30,8 @@ def write(E):
 def node(mode, data, uid=0, gid=0):
     return dict(mode=mode, uid=uid, gid=gid, data=data, rmaj=0, rmin=0)
 
-root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+args = [a for a in sys.argv[1:] if not a.startswith('--')]
+root = args[0] if args else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 src, out, doas = f'{root}/inputs', f'{root}/web', f'{root}/scripts/doas.wasm'
 B = read(f'{root}/source/images/initramfs-systemd2.cpio.xz')
 
@@ -65,6 +67,24 @@ for overlay in overlays:
         if n == 'etc/apk/repositories': continue
         if stat.S_ISDIR(e['mode']) and n in B: continue
         B[n] = e
+
+# 2b. optional extras: more systemd programs, and BusyBox with runsv/runsvdir/svlogd + a runit-run style supervisor unit
+extras = [f'{src}/extra-sdextras.cpio.xz', f'{src}/extra-busybox-runit.cpio.xz']
+if '--no-extras' not in sys.argv and all(os.path.exists(p) for p in extras):
+    for p in extras:
+        for n, e in read(p).items():
+            if stat.S_ISDIR(e['mode']) and n in B: continue
+            B[n] = e   # replaces /bin/busybox, adds programs, units, D-Bus policy, tzdata
+    # mk-sdroot2.sh masks these daemons as "not part of the port" (MASK-UNBUILT); the extras provide them
+    for u in ('systemd-oomd.service', 'systemd-oomd.socket', 'systemd-timesyncd.service', 'systemd-time-wait-sync.service',
+              'systemd-userdbd.service', 'systemd-userdbd.socket'):
+        assert B.pop(f'etc/systemd/system/{u}')['data'] == b'/dev/null', u
+    # same links `systemctl enable` makes from each unit's [Install] section (time-wait-sync stays off, like upstream's default)
+    for want, u in (('multi-user', 'systemd-oomd.service'), ('sockets', 'systemd-oomd.socket'), ('sysinit', 'systemd-timesyncd.service'),
+                    ('sockets', 'systemd-userdbd.socket'), ('multi-user', 'busybox-runit.service')):
+        B[f'etc/systemd/system/{want}.target.wants/{u}'] = node(stat.S_IFLNK | 0o777, f'/usr/lib/systemd/system/{u}'.encode())
+    # still masked on purpose: systemd-homed (not built: needs libcrypt/openssl/fdisk/cryptsetup) and systemd-modules-load (no module support)
+    for u in ('systemd-homed.service', 'systemd-modules-load.service'): assert u in B or f'etc/systemd/system/{u}' in B
 
 # 3. users
 def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]

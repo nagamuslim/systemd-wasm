@@ -1,0 +1,6 @@
+#!/bin/sh
+# adapted from Debian runit-run: busybox has no runsvchdir, so the svmanaged switch is dropped
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
+SVDIR=/var/service
+mkdir -p /run/runit/supervise /run/runit/sv
+exec env - PATH=$PATH runsvdir -P "${SVDIR}" 'log: ...........................................................................................................................................................................................................................................................................................................................................................................................................'

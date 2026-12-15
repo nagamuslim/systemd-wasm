@@ -91,6 +91,10 @@ try:
     o = sh("resolvectl query dot-neg.test 2>&1 | head -1; grep -c 'DoT query' /tmp/dot.log"); check("DoT: untrusted server certificate is rejected and no query is sent", "failed" in o and o.strip().endswith("0"), o)
     sh("cp /etc/ssl/dot-test/cert.pem /etc/ssl/cert.pem; systemctl restart systemd-resolved; sleep 3")
     o = sh("resolvectl query dot-foo.test 2>&1 | head -1; grep -E 'handshake ok' /tmp/dot.log | head -1; grep -c 'DoT query' /tmp/dot.log"); check("DoT: trusted certificate -> TLS 1.3 handshake and answer over TLS", "10.99.0.99" in o and "TLSv1.3" in o and int(o.strip().split()[-1]) >= 2, o)
+    # ---- extras (BusyBox runit + more systemd programs): only on an image that has them, see extras_checks.py / t9_extras.py
+    if __import__("os").environ.get("T7_EXTRAS") == "1":
+        sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
+        import extras_checks; extras_checks.run(sh, check)
 finally:
     if vm.error: print("VM ERROR:", vm.error[:300])
     vm.close()

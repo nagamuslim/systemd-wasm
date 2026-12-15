@@ -1,0 +1,10 @@
+[Unit]
+Description=Generate XDG autostart units (PID 1 here cannot fork to run generators)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/mkdir -p %t/systemd/user
+ExecStart=/usr/lib/sd-extras/xdg-autostart-generator %t/systemd/user %t/systemd/user %t/systemd/user
+ExecStart=/usr/bin/systemctl --user daemon-reload
+ExecStart=/bin/sh -c 'for u in %t/systemd/user/xdg-desktop-autostart.target.wants/*.service; do [ -e "$$u" ] && systemctl --user start --no-block "$${u##*/}"; done; true'

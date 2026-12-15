@@ -1,0 +1,310 @@
+diff --git a/runit/runsv.c b/runit/runsv.c
+index 20a4453..e96f7d9 100644
+--- a/runit/runsv.c
++++ b/runit/runsv.c
+@@ -44,6 +44,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ //usage:       "Start and monitor a service and optionally an appendant log service"
+ 
+ #include <sys/file.h>
++#include <sched.h>
+ #include "libbb.h"
+ #include "common_bufsiz.h"
+ #include "runit_lib.h"
+@@ -274,6 +275,15 @@ static void update_status(struct svdir *s)
+ 	rename_or_warn(fstatusnew, fstatus);
+ }
+ 
++static int custom_child(void *arg)
++{
++	char *a = arg;
++	if (haslog && dup2(logpipe.wr, 1) == -1)
++		warn2_cannot("setup stdout for ", a);
++	execl(a, a, (char *) NULL);
++	fatal2_cannot("run ", a);
++}
++
+ static unsigned custom(struct svdir *s, char c)
+ {
+ 	pid_t pid;
+@@ -287,18 +297,11 @@ static unsigned custom(struct svdir *s, char c)
+ 	a[8] = c; /* replace '?' */
+ 	if (stat(a, &st) == 0) {
+ 		if (st.st_mode & S_IXUSR) {
+-			pid = vfork();
++			pid = bb_clone(custom_child, CLONE_VM | CLONE_VFORK, a);
+ 			if (pid == -1) {
+ 				warn2_cannot("vfork for ", a);
+ 				return 0;
+ 			}
+-			if (pid == 0) {
+-				/* child */
+-				if (haslog && dup2(logpipe.wr, 1) == -1)
+-					warn2_cannot("setup stdout for ", a);
+-				execl(a, a, (char *) NULL);
+-				fatal2_cannot("run ", a);
+-			}
+ 			/* parent */
+ 			if (safe_waitpid(pid, &w, 0) == -1) {
+ 				warn2_cannot("wait for child ", a);
+@@ -331,6 +334,35 @@ static void stopservice(struct svdir *s)
+ 	}
+ }
+ 
++struct start_args {
++	struct svdir *s;
++	const char **arg;
++};
++
++static int start_child(void *v)
++{
++	struct start_args *sa = v;
++	struct svdir *s = sa->s;
++	const char **arg = sa->arg;
++
++	if (haslog) {
++		/* NB: bug alert! right order is close, then dup2 */
++		if (s->islog) {
++			xchdir("./log");
++			close(logpipe.wr);
++			xdup2(logpipe.rd, 0);
++		} else {
++			close(logpipe.rd);
++			xdup2(logpipe.wr, 1);
++		}
++	}
++	signal(SIGTERM, SIG_DFL);
++	sig_unblock(SIGCHLD);
++	sig_unblock(SIGTERM);
++	execv(arg[0], (char**) arg);
++	fatal2_cannot(s->islog ? "start log/" : "start ", arg[0]);
++}
++
+ static void startservice(struct svdir *s)
+ {
+ 	int p;
+@@ -364,35 +396,12 @@ static void startservice(struct svdir *s)
+ 
+ 	if (s->pid != 0)
+ 		stopservice(s); /* should never happen */
+-	while ((p = vfork()) == -1) {
+-		warn_cannot("vfork, sleeping");
+-		sleep(5);
+-	}
+-	if (p == 0) {
+-		/* child */
+-		if (haslog) {
+-			/* NB: bug alert! right order is close, then dup2 */
+-			if (s->islog) {
+-				xchdir("./log");
+-				close(logpipe.wr);
+-				xdup2(logpipe.rd, 0);
+-			} else {
+-				close(logpipe.rd);
+-				xdup2(logpipe.wr, 1);
+-			}
++	{
++		struct start_args sa = { s, arg };
++		while ((p = bb_clone(start_child, CLONE_VM | CLONE_VFORK, &sa)) == -1) {
++			warn_cannot("vfork, sleeping");
++			sleep(5);
+ 		}
+-		/* Non-ignored signals revert to SIG_DFL on exec.
+-		 * But we can get signals BEFORE execl(), unlikely as that may be.
+-		 * SIGCHLD is safe (would merely write to selfpipe),
+-		 * but SIGTERM would set sigterm = 1 (with vfork, we affect parent).
+-		 * Avoid that.
+-		 */
+-		/*signal(SIGCHLD, SIG_DFL);*/
+-		signal(SIGTERM, SIG_DFL);
+-		sig_unblock(SIGCHLD);
+-		sig_unblock(SIGTERM);
+-		execv(arg[0], (char**) arg);
+-		fatal2_cannot(s->islog ? "start log/" : "start ", arg[0]);
+ 	}
+ 	/* parent */
+ 	if (s->state != S_FINISH) {
+diff --git a/runit/runsvdir.c b/runit/runsvdir.c
+index d6629de..c2409c9 100644
+--- a/runit/runsvdir.c
++++ b/runit/runsvdir.c
+@@ -56,6 +56,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ //usage:     "\n	-s SCRIPT	Run SCRIPT <signo> after signal is processed"
+ 
+ #include <sys/file.h>
++#include <sched.h>
+ #include "libbb.h"
+ #include "common_bufsiz.h"
+ #include "runit_lib.h"
+@@ -115,6 +116,14 @@ static void warnx(const char *m1)
+ }
+ #endif
+ 
++static int runsv_child(void *name)
++{
++	if (option_mask32 & 1) /* -P option? */
++		setsid();
++	execlp("runsv", "runsv", (char *) name, (char *) NULL);
++	fatal2_cannot("start runsv ", (char *) name);
++}
++
+ /* inlining + vfork -> bigger code */
+ static NOINLINE pid_t runsv(const char *name)
+ {
+@@ -124,28 +133,11 @@ static NOINLINE pid_t runsv(const char *name)
+ 	if (bb_got_signal)
+ 		return 0;
+ 
+-	pid = vfork();
++	pid = bb_clone(runsv_child, CLONE_VM | CLONE_VFORK, (void *) name);
+ 	if (pid == -1) {
+ 		warn2_cannot("vfork", "");
+ 		return 0;
+ 	}
+-	if (pid == 0) {
+-		/* child */
+-		if (option_mask32 & 1) /* -P option? */
+-			setsid();
+-/* man execv:
+- * "Signals set to be caught by the calling process image
+- *  shall be set to the default action in the new process image."
+- * Therefore, we do not need this: */
+-#if 0
+-		bb_signals(0
+-			| (1 << SIGHUP)
+-			| (1 << SIGTERM)
+-			, SIG_DFL);
+-#endif
+-		execlp("runsv", "runsv", name, (char *) NULL);
+-		fatal2_cannot("start runsv ", name);
+-	}
+ 	return pid;
+ }
+ 
+diff --git a/runit/svlogd.c b/runit/svlogd.c
+index f7576f0..5dd264b 100644
+--- a/runit/svlogd.c
++++ b/runit/svlogd.c
+@@ -160,6 +160,7 @@ log message, you can use a pattern like this instead
+ //usage:   "\n""E,ePATTERN - (de)select line for stderr"
+ 
+ #include <sys/file.h>
++#include <sched.h>
+ #include "libbb.h"
+ #include "common_bufsiz.h"
+ #include "runit_lib.h"
+@@ -389,6 +390,57 @@ static void fmt_time_bernstein_25(char *s)
+ 	bin2hex(s, (char*)pack, 12);
+ }
+ 
++static int processor_child(void *v)
++{
++	struct logdir *ld = v;
++	int fd;
++
++	/* child */
++	/* Non-ignored signals revert to SIG_DFL on exec anyway.
++	 * But we can get signals BEFORE execl(), this is unlikely
++	 * but wouldn't be good...
++	 */
++	/*bb_signals(0
++		+ (1 << SIGTERM)
++		//+ (1 << SIGCHLD)
++		+ (1 << SIGALRM)
++		+ (1 << SIGHUP)
++		, SIG_DFL);*/
++	/* runit 2.1.2 does not unblock SIGCHLD, a bug? we do: */
++	sigprocmask(SIG_UNBLOCK, &blocked_sigset, NULL);
++
++	if (verbose)
++		bb_error_msg(INFO"processing: %s/%s", ld->name, ld->fnsave);
++
++	fd = open_or_warn(ld->fnsave, O_RDONLY|O_NDELAY);
++	/* Used to have xopen() above, but it causes infinite restarts of processor
++	 * if file is gone - which can happen even because of _us_!
++	 * Users report that if on reboot, time is reset to before existing
++	 * logfiles creation time, rmoldest() deletes the newest logfile (!)
++	 * and we end up here trying to open this now-deleted file.
++	 */
++	if (fd < 0)
++		_exit(0); /* fake "success": do not run processor again */
++
++	xmove_fd(fd, 0);
++	ld->fnsave[26] = 't'; /* <- that's why we need sv_ch! */
++	fd = xopen(ld->fnsave, O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT);
++	xmove_fd(fd, 1);
++	fd = open("state", O_RDONLY|O_NDELAY);
++	if (fd == -1) {
++		if (errno != ENOENT)
++			bb_perror_msg_and_die(FATAL"can't %s processor %s", "open state for", ld->name);
++		close(xopen("state", O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT));
++		fd = xopen("state", O_RDONLY|O_NDELAY);
++	}
++	xmove_fd(fd, 4);
++	fd = xopen("newstate", O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT);
++	xmove_fd(fd, 5);
++
++	execl(G.shell, G.shell, "-c", ld->processor, (char*) NULL);
++	bb_perror_msg_and_die(FATAL"can't %s processor %s", "run", ld->name);
++}
++
+ static void processorstart(struct logdir *ld)
+ {
+ 	char sv_ch;
+@@ -406,56 +458,8 @@ static void processorstart(struct logdir *ld)
+ 	if (!G.shell)
+ 		G.shell = xstrdup(get_shell_name());
+ 
+-	while ((pid = vfork()) == -1)
++	while ((pid = bb_clone(processor_child, CLONE_VM | CLONE_VFORK, ld)) == -1)
+ 		pause2cannot("vfork for processor", ld->name);
+-	if (!pid) {
+-		int fd;
+-
+-		/* child */
+-		/* Non-ignored signals revert to SIG_DFL on exec anyway.
+-		 * But we can get signals BEFORE execl(), this is unlikely
+-		 * but wouldn't be good...
+-		 */
+-		/*bb_signals(0
+-			+ (1 << SIGTERM)
+-			//+ (1 << SIGCHLD)
+-			+ (1 << SIGALRM)
+-			+ (1 << SIGHUP)
+-			, SIG_DFL);*/
+-		/* runit 2.1.2 does not unblock SIGCHLD, a bug? we do: */
+-		sigprocmask(SIG_UNBLOCK, &blocked_sigset, NULL);
+-
+-		if (verbose)
+-			bb_error_msg(INFO"processing: %s/%s", ld->name, ld->fnsave);
+-
+-		fd = open_or_warn(ld->fnsave, O_RDONLY|O_NDELAY);
+-		/* Used to have xopen() above, but it causes infinite restarts of processor
+-		 * if file is gone - which can happen even because of _us_!
+-		 * Users report that if on reboot, time is reset to before existing
+-		 * logfiles creation time, rmoldest() deletes the newest logfile (!)
+-		 * and we end up here trying to open this now-deleted file.
+-		 */
+-		if (fd < 0)
+-			_exit(0); /* fake "success": do not run processor again */
+-
+-		xmove_fd(fd, 0);
+-		ld->fnsave[26] = 't'; /* <- that's why we need sv_ch! */
+-		fd = xopen(ld->fnsave, O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT);
+-		xmove_fd(fd, 1);
+-		fd = open("state", O_RDONLY|O_NDELAY);
+-		if (fd == -1) {
+-			if (errno != ENOENT)
+-				bb_perror_msg_and_die(FATAL"can't %s processor %s", "open state for", ld->name);
+-			close(xopen("state", O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT));
+-			fd = xopen("state", O_RDONLY|O_NDELAY);
+-		}
+-		xmove_fd(fd, 4);
+-		fd = xopen("newstate", O_WRONLY|O_NDELAY|O_TRUNC|O_CREAT);
+-		xmove_fd(fd, 5);
+-
+-		execl(G.shell, G.shell, "-c", ld->processor, (char*) NULL);
+-		bb_perror_msg_and_die(FATAL"can't %s processor %s", "run", ld->name);
+-	}
+ 	ld->fnsave[26] = sv_ch; /* ...restore */
+ 	ld->ppid = pid;
+ }
