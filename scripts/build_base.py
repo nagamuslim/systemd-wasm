@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""build_base.py [ROOT] [--no-extras]  rebuilds web/initramfs-systemd3.cpio.xz and overlays from source/images + inputs/
-(--no-extras skips inputs/extra-sdextras.cpio.xz and inputs/extra-busybox-runit.cpio.xz, see scripts/make_extras_overlays.py)"""
+"""build_base.py [ROOT] [--no-extras] [--runit-terms]  rebuilds web/initramfs-systemd3.cpio.xz and overlays from source/images + inputs/
+(--no-extras skips inputs/extra-sdextras.cpio.xz and inputs/extra-busybox-runit.cpio.xz, see scripts/make_extras_overlays.py;
+ --runit-terms runs the terminals on BusyBox runit instead of terms.service, see scripts/make_runit_terms_overlay.py; needs the extras)"""
 import lzma, os, stat, subprocess, sys
 
 def read(path):
@@ -85,6 +86,15 @@ if '--no-extras' not in sys.argv and all(os.path.exists(p) for p in extras):
         B[f'etc/systemd/system/{want}.target.wants/{u}'] = node(stat.S_IFLNK | 0o777, f'/usr/lib/systemd/system/{u}'.encode())
     # still masked on purpose: systemd-homed (not built: needs libcrypt/openssl/fdisk/cryptsetup) and systemd-modules-load (no module support)
     for u in ('systemd-homed.service', 'systemd-modules-load.service'): assert u in B or f'etc/systemd/system/{u}' in B
+
+# 2c. optional (--runit-terms, needs the runit extras above): shells on /dev/hvc1.. under runsvdir, terms.service masked
+if '--runit-terms' in sys.argv:
+    assert '--no-extras' not in sys.argv and 'etc/systemd/system/multi-user.target.wants/busybox-runit.service' in B, '--runit-terms needs the runit extras'
+    rt = f'{src}/extra-runit-terms.cpio'
+    subprocess.check_call([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'make_runit_terms_overlay.py'), rt])
+    for n, e in read(rt).items():
+        if stat.S_ISDIR(e['mode']) and n in B: continue
+        B[n] = e
 
 # 3. users
 def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]

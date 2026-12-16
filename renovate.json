@@ -2,5 +2,65 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "forkProcessing": "enabled",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "systemd release tag that the port is built from (git clone ... -b vNNN.N https://github.com/systemd/systemd)",
+      "managerFilePatterns": [
+        "/^source/build/build-extras\\.sh$/"
+      ],
+      "matchStrings": [
+        "-b (?<currentValue>v\\d+(?:\\.\\d+)?) https://github\\.com/systemd/systemd\\s"
+      ],
+      "depNameTemplate": "systemd",
+      "packageNameTemplate": "https://github.com/systemd/systemd",
+      "datasourceTemplate": "git-tags",
+      "versioningTemplate": "regex:^v(?<major>\\d+)(\\.(?<minor>\\d+))?$"
+    },
+    {
+      "customType": "regex",
+      "description": "The same version where it is shown to people (README title, third-party notice, extras doc), so one PR keeps them together",
+      "managerFilePatterns": [
+        "/^source/build/build-extras\\.sh$/",
+        "/^source/README\\.md$/",
+        "/^THIRD_PARTY_NOTICES\\.md$/",
+        "/^docs/EXTRAS\\.md$/"
+      ],
+      "matchStrings": [
+        "systemd (?<currentValue>v\\d+(?:\\.\\d+)?)\\b"
+      ],
+      "depNameTemplate": "systemd",
+      "packageNameTemplate": "https://github.com/systemd/systemd",
+      "datasourceTemplate": "git-tags",
+      "versioningTemplate": "regex:^v(?<major>\\d+)(\\.(?<minor>\\d+))?$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "systemd: one PR for every file, and read it before merging: the patches in source/patches may not apply and the images have to be rebuilt",
+      "matchDepNames": [
+        "systemd"
+      ],
+      "groupName": "systemd",
+      "labels": [
+        "systemd-bump"
+      ],
+      "prBodyNotes": [
+        "Before merging: `git apply --check source/patches/*.patch` against the new tag, rebuild with `source/build/build-extras.sh` + `scripts/build_base.py`, and run `source/tests/t7_suite.py` / `t4_suite.py`.",
+        "Not updated by Renovate (no `v` prefix or build paths): `scripts/build_base.py` (os-release), `source/build/rebuild.sh`, `source/build/mk-sdroot2.sh`, the tests' version assertions."
+      ]
+    },
+    {
+      "description": "A new systemd release (vNNN, not the point release vNNN.N) is a major update here: wait for approval on the Dependency Dashboard",
+      "matchDepNames": [
+        "systemd"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
   ]
 }

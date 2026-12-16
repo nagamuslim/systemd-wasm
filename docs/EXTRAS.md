@@ -44,3 +44,14 @@ Then `build_base.py` no longer needs the two overlays.
 Browser/phone (only the Node runtime was used), the `?with=` loader, oomd actually killing anything, timesyncd against a real internet server (only a local BusyBox ntpd),
 HTTPS `wget` to real sites. The extras are built with musl faecef0 (tombl/distro), the base with the older musl pinned in fetch.sh; both are static binaries.
 Two of the 36 checks (`systemctl stop ... Result=success`, `set-keymap leaves no failed unit`) also pass on an image without the extras, so they only guard against regressions.
+
+## Terminals on BusyBox runit (optional)
+
+`python3 scripts/build_base.py --runit-terms` (needs the runit extras above) runs the shells on `/dev/hvc1`.. under `runsvdir` instead of `terms.service`:
+
+- `terms.service` is masked. It was a `Type=oneshot` that stayed in `multi-user.target`'s start transaction until every shell was active (`terms-start.sh` ends with `wait`).
+- A drop-in `busybox-runit.service.d/terms.conf` runs `/usr/lib/runit/provision-terms` before `runsvdir`: one service `/var/service/shell-hvcN` per console that exists (probed once with a shell builtin).
+- `/usr/lib/runit/shell-run` starts the shell with `setsid` and opens the tty in the new session, so it is the controlling terminal (Ctrl-C and job control work). Do not use `cttyhack`: it ignores the tty it is given and re-attaches to the kernel console `hvc0`.
+- `sv status /var/service/*`, `sv restart /var/service/shell-hvc1` etc. work. `shell@.service` is still in the image.
+- Measured in headless Thorium with 4x CPU throttling, 7 boots each: `multi-user.target` median 9.7 s -> 7.3 s, time to the first prompt unchanged (about 18 s: the shells still need the same CPU). Two of the seven runit boots were slow outliers (11.8 s and 12.5 s), cause not found. On a real phone the effect may be larger or smaller.
+- `SYSLOGD=1 python3 scripts/make_runit_terms_overlay.py` adds a runit-supervised `busybox syslogd`. Experimental and off by default: on this kernel it starts but receives nothing sent with `logger`. `journalctl` already works (journald.conf.d/wasm.conf: `Storage=volatile`).
