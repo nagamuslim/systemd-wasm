@@ -1,4 +1,5 @@
 # systemd-wasm build
+
 The web repo goes in `web/`:   git submodule add <your-web-repo-url> web
 Rebuild the images into it:    python3 scripts/build_base.py      (needs python3 and xz)
 Then commit inside web/ and update the submodule pointer here.
@@ -12,6 +13,10 @@ Then commit inside web/ and update the submodule pointer here.
 
 OpenDoas 6.8.2 was built with: CC=<wasm wrapper> ./configure --without-pam --with-shadow --without-timestamp --sysconfdir=/etc
 then `make CC=<wasm wrapper>` (pass CC to make too, or the host compiler is used).
+
+## CI image variants
+
+`bash scripts/ci-build-variants.sh` builds and verifies the default, `runit-terms`, and `no-extras` images from committed inputs without checking out `web/`. It writes them and their overlays to `dist/`; `.xz` and `.zst` are built by default. Set `FORMATS=gz,lz4` to add other compressed variants (install with `python3 -m pip install -r scripts/requirements-ci.txt`). The `Build and publish images` workflow verifies pull requests and publishes assets to the rolling `systemd3-latest` release on matching pushes to `main`.
 
 ## Licensing
 

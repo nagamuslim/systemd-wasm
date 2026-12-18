@@ -1,0 +1,99 @@
+name: Build and publish images
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release to publish to (empty = the rolling release systemd3-latest). Use v1.2.3 for a frozen copy."
+        default: ""
+      formats:
+        description: "Extra compressions next to .xz: comma-separated zst,gz,lz4 (default: zst)"
+        default: "zst"
+  push:
+    branches: [main]
+    paths: ["scripts/**", "inputs/**", "source/images/**", ".github/workflows/build-release.yml"]
+  pull_request:
+    paths: ["scripts/**", "inputs/**", "source/images/**", ".github/workflows/build-release.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FORMATS: ${{ github.event.inputs.formats || 'zst' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install compressor dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/pip" install -r scripts/requirements-ci.txt
+          echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify the variants
+        run: bash scripts/ci-build-variants.sh
+
+      - name: Keep the images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images
+          path: dist/
+          retention-days: 7
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.inputs.release_tag || 'systemd3-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download built images
+        uses: actions/download-artifact@v4
+        with:
+          name: images
+          path: dist/
+
+      - name: Publish release assets
+        run: |
+          short=${GITHUB_SHA::7}
+          notes="Built from ${GITHUB_REPOSITORY}@${short} ($(date -u +%Y-%m-%dT%H:%MZ)). Variants: initramfs-systemd3.cpio.xz (default), -runit-terms, -no-extras. SHA256SUMS lists every file."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ "$TAG" == systemd3-latest ]]; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            else
+              tagged_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)
+              if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+                echo "Refusing to move frozen release tag $TAG" >&2
+                exit 1
+              fi
+            fi
+            gh release edit "$TAG" --notes "$notes"
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
+          fi
+
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          while IFS= read -r asset; do
+            case "$asset" in
+              initramfs-systemd3*.cpio.*|extra-*.cpio*|SHA256SUMS)
+                if [[ ! -f "dist/$asset" ]]; then
+                  gh release delete-asset "$TAG" "$asset" --yes
+                fi
+                ;;
+            esac
+          done <<<"$assets"
+
+          gh release upload "$TAG" dist/* --clobber
