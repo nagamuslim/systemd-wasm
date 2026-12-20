@@ -1,8 +1,7 @@
 """Checks for the extras layered into initramfs-systemd3 (scripts/make_extras_overlays.py):
 BusyBox with runsv/runsvdir/svlogd + the busybox-runit.service supervisor, and the extra systemd programs.
-run(sh, check) uses the same helpers as t7_suite.py:  sh(cmd, timeout) -> output string,  check(name, ok, detail).
-t7_suite.py can call it after its own checks when it boots an image that has the extras (a rebuilt systemd2 root with the
-extras, or systemd3); on a plain initramfs-systemd2 the extras checks are expected to fail."""
+run(sh, check) uses the same helpers as suite_t7.py / suite_core.py:  sh(cmd, timeout) -> output string,  check(name, ok, detail)
+(ok=None records a skipped check). Driven by run_tests.py (group `extras`); on an image without the extras most checks are expected to fail."""
 import time
 
 SC = "systemctl --no-pager --no-ask-password "
@@ -36,9 +35,16 @@ def run(sh, check, net=False):
     check("runsv restarts a killed service and calls ./finish", "restarted" in o and "finish" in o, o)
     o = sh("sv down /var/service/t9; sleep 1; sv status /var/service/t9; sv up /var/service/t9; sleep 2; sv status /var/service/t9")
     check("sv down / sv up", "down:" in o and o.strip().split("\n")[-1].startswith("run:"), o)
-    o = sh("systemctl stop busybox-runit.service; sleep 2; echo active=$(systemctl is-active busybox-runit.service) left=$(ps | grep -cE '[r]unsv|[s]leep 1000'); systemctl show busybox-runit.service -p Result | cat; " + SC + "--failed --no-legend; echo end")
-    check("systemctl stop: runit-run style ExecStop waits for the supervised tree, Result=success, no leftovers", "active=inactive left=0" in o and "Result=success" in o and o.strip().endswith("end") and "failed" not in o.split("Result=success")[-1], o)
-    sh("systemctl start busybox-runit.service; sleep 6; rm -f /var/service/t9")
+    # If the shell running these checks is itself supervised by busybox-runit (images built with --runit-terms, e.g. the shipped web image),
+    # stopping the service kills the shell and its ExecStop waits for it (Result=timeout): the check is not meaningful there, so it is skipped.
+    sup = sh("ps | grep -c '[r]unsv shell-hvc'")
+    if sup.strip() not in ("", "0"):
+        check("systemctl stop: runit-run style ExecStop waits for the supervised tree, Result=success, no leftovers", None, "SKIPPED: the console shell is supervised by busybox-runit.service")
+        sh("rm -f /var/service/t9")
+    else:
+        o = sh("systemctl stop busybox-runit.service; sleep 2; echo active=$(systemctl is-active busybox-runit.service) left=$(ps | grep -cE '[r]unsv|[s]leep 1000'); systemctl show busybox-runit.service -p Result | cat; " + SC + "--failed --no-legend; echo end")
+        check("systemctl stop: runit-run style ExecStop waits for the supervised tree, Result=success, no leftovers", "active=inactive left=0" in o and "Result=success" in o and o.strip().endswith("end") and "failed" not in o.split("Result=success")[-1], o)
+        sh("systemctl start busybox-runit.service; sleep 6; rm -f /var/service/t9")
 
     # ---- extra systemd programs
     progs = "busctl oomctl localectl timedatectl userdbctl systemd-cgls systemd-cgtop systemd-path systemd-socket-activate"

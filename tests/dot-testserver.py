@@ -1,5 +1,6 @@
 import ssl,socket,struct,threading
-C='/home/claude/web/certs/'
+import os
+C=os.environ.get('CERT_DIR','./certs').rstrip('/')+'/'
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(C+'good.pem',C+'good.key')
 def recvn(c,n):
     b=b''

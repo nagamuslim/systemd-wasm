@@ -4,7 +4,7 @@
 > moved to extra-testfixtures, and /usr plus /etc extensions are handled by ../scripts/sysext/. The "usr-rw" overlay and the
 > "bin/" and "rootfs/" folders mentioned below are not part of this package.
 
-Everything here was tested in headless Chromium driven by Selenium (tests/t7_suite.py = 53/53, t4_suite.py, t8_compress.py).
+The build was originally tested in headless Chromium driven by Selenium. The current suite is `python3 tests/run_tests.py --web <web checkout>` (Node, no browser; groups core, extras, net, t7; 121 checks, 1 skipped, when it was written). `t8_compress.py` still uses the browser harness (`vmdrv.py`).
 
 ## What changed in this release
 1. **/usr is writable even with sysext merged at boot** (apk, pip, installers). The image enables `systemd-sysext.service` at boot (like your base image) and a drop-in

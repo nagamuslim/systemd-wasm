@@ -6,10 +6,16 @@ Then commit inside web/ and update the submodule pointer here.
 
     index.html            redirect to web/
     scripts/, inputs/     image build (build_base.py) and its inputs; doas binary, sudo shim
+    scripts/build_base.py rebuilds web/initramfs-systemd3.cpio.xz and the extra-*.cpio overlays: `python3 scripts/build_base.py . --runit-terms`
+                          (that command reproduced the shipped initramfs-systemd3.cpio.xz byte for byte when this note was written)
     scripts/set-kernel-release.py   makes uname -r say 7.1.5 (run on web/runtime/vmlinux.wasm)
     scripts/sysext/       sysext-load & co., copied into the image as plain files (edit here, then rebuild)
     source/               port source (build, patches, tests, services, images)
-    patches/, tests/, docs/   from the old networking package (not updated for this layout)
+    patches/, docs/       patches for the earlier networking package; docs/previous-networking-README.md is historical
+    source/tests/run_tests.py   unified Node tests (groups core, extras, net, t7): `python3 source/tests/run_tests.py --web <web checkout>`
+    tests/                network scenarios in the browser guest over the local Tor testbed: testN3.py runs tests/cmds/cmdsN.py
+                          (needs BRIDGE_FP and WEB_URL, see the top of testN3.py); dot-testserver.py / https-testservers.py are the
+                          loop.test servers some scenarios need (CERT_DIR, WWW_DIR). The scenarios print output for a human to read; no pass/fail
 
 OpenDoas 6.8.2 was built with: CC=<wasm wrapper> ./configure --without-pam --with-shadow --without-timestamp --sysconfdir=/etc
 then `make CC=<wasm wrapper>` (pass CC to make too, or the host compiler is used).

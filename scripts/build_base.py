@@ -36,7 +36,7 @@ root = args[0] if args else os.path.join(os.path.dirname(os.path.abspath(__file_
 src, out, doas = f'{root}/inputs', f'{root}/web', f'{root}/scripts/doas.wasm'
 B = read(f'{root}/source/images/initramfs-systemd2.cpio.xz')
 
-# 1. delete test fixtures (kept in extra-testfixtures.cpio so tests/t7_suite.py's files are still available)
+# 1. delete test fixtures (kept in extra-testfixtures.cpio so tests/suite_t7.py's files are still available)
 T = {}
 fixtures = ['hello.service', 'jtest.service', 'sleeper.service']
 drop = [f'etc/systemd/system/{u}' for u in fixtures] + [f'etc/systemd/system/multi-user.target.wants/{u}' for u in fixtures]
@@ -151,14 +151,28 @@ def overlay(name, files):
         for i in range(1, len(parts)): E['/'.join(parts[:i])] = node(stat.S_IFDIR | 0o755, b'')
         E[n] = node(stat.S_IFREG | 0o644, t.encode())
     open(f'{out}/extra-{name}.cpio', 'wb').write(write(E))
-# mmap shim for apk-installed Python: 3.13 (release build) and 3.15 (3.15 also lacks mmap; it has no subprocess either)
-shim = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mmap-pyshim.py')).read()
+# mmap shim for apk-installed Python 3.13 and 3.15: neither has a C mmap module on this kernel (3.15's subprocess works: posix_spawn).
+# It is NOT inside the python apk, so this overlay is what puts it in the image. Same file as distro/recipes/python3.15/mmap.py.
+shim = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mmap.py')).read()
 overlay('pyshim', {f'usr/lib/python{v}/site-packages/mmap.py': shim for v in ('3.13', '3.15')})
 overlay('hostnet', {'etc/systemd/network/30-hostnet.network':
     '[Match]\nMACAddress=02:00:00:00:01:01\n\n[Network]\nDHCP=ipv4\nIPv6AcceptRA=no\nLinkLocalAddressing=no\n\n'
     '[DHCPv4]\nRouteMetric=2048\nUseDNS=no\nUseHostname=no\n'})
 # only when eth1 is the sole NIC: use the DNS server it offers
 overlay('hostnet-dns', {'etc/systemd/network/30-hostnet.network.d/dns.conf': '[DHCPv4]\nUseDNS=yes\n'})
+# eth0 (browser-side network, 192.0.2.2/24). Pick one with ?with=...; they all write the same file, last one wins.
+ETH0 = '[Match]\nName=eth0\n\n[Network]\nAddress=192.0.2.2/24\nGateway=192.0.2.1\n'
+ETH0_TAIL = 'IPv6AcceptRA=no\nLinkLocalAddressing=no\n'
+def eth0(dns, dot=False):
+    return ETH0 + ''.join(f'DNS={d}\n' for d in dns) + ('DNSOverTLS=yes\nDomains=~.\n' if dot else '') + ETH0_TAIL
+# synthetic DNS answered by the page/adapter (default for Tor; also what a private Tor testbed needs: ?with=netcfg&without=netcfg-adguard)
+overlay('netcfg', {'etc/systemd/network/40-eth0.network': eth0(['192.0.2.1'])})
+# real DNS-over-TLS through Tor (strict; never combine with DNS=192.0.2.1)
+overlay('netcfg-dot', {'etc/systemd/network/40-eth0.network': eth0(['1.1.1.1#cloudflare-dns.com', '9.9.9.9#dns.quad9.net'], dot=True)})
+# page default: AdGuard first, Cloudflare as fallback (content matches web/extra-netcfg-adguard.cpio of 2026-12)
+overlay('netcfg-adguard', {'etc/systemd/network/40-eth0.network': eth0([
+    '94.140.14.14#dns.adguard-dns.com', '94.140.15.15#dns.adguard-dns.com', '94.140.14.140#dns.adguard-dns.com',
+    '94.140.14.141#dns.adguard-dns.com', '1.1.1.1#cloudflare-dns.com', '1.0.0.1#cloudflare-dns.com'], dot=True)})
 for f, extra in test_users.items():
     T[f'etc/{f}'] = dict(B[f'etc/{f}'], data=B[f'etc/{f}']['data'] + ''.join(l + '\n' for l in extra).encode())
 for n in list(T):

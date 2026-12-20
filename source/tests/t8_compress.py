@@ -1,5 +1,5 @@
-import sys, time
-sys.path.insert(0, "/home/claude/tests")
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vmdrv import VM
 for ext in sys.argv[1:]:
     path = "/initramfs-systemd2.cpio" + ext

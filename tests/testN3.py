@@ -2,11 +2,15 @@ import sys,time,subprocess,re,os
 sys.path.insert(0,"/mnt/skills/plugins/selenium-browser-testing/scripts")
 from quick_check import build_driver
 from selenium.webdriver.common.by import By
-FP="CCCCC56E025498AAD51E9AA45C42AEFCB8B2825D"
-Q=os.environ.get("Q","")
-URL=("http://127.0.0.1:8765/terminal.html?image=v3&terms=2&bridge=ws://127.0.0.1:9443/&fp="+FP+"&cache=http://127.0.0.1:8041&hostmap="+os.environ.get("HM","loop.test=127.0.0.1")+Q)
-srv=subprocess.Popen(["python3","serve.py"],cwd="/home/claude/np/web",stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-time.sleep(1.5); d=build_driver(); d.set_window_size(1000,800); t0=time.time()
+# Config (env): BRIDGE_FP = bridge fingerprint printed by the local Tor testbed's run-local.sh;
+# WEB_URL = a running server for web/ with COOP/COEP (the testbed's servers/isolated_static_server.py does it);
+# Q = extra query string; CMDS = scenario file (tests/cmds/cmdsN.py), exec'd below with run()/show().
+# The default Q picks synthetic DNS, which a private Tor network needs (the page default is AdGuard DoT).
+FP=os.environ["BRIDGE_FP"]
+WEB_URL=os.environ.get("WEB_URL","http://127.0.0.1:8765").rstrip("/")
+Q=os.environ.get("Q","&without=netcfg-adguard&with=netcfg")
+URL=(WEB_URL+"/terminal.html?terms=2&bridge=ws://127.0.0.1:9443/&fp="+FP+"&cache=http://127.0.0.1:8041&hostmap="+os.environ.get("HM","loop.test=127.0.0.1")+Q)
+d=build_driver(); d.set_window_size(1000,800); t0=time.time()
 def P(*a): print("[%3.0fs]"%(time.time()-t0),*a,flush=True)
 ANSI=re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]|\x1b\].*?(\x07|\x1b\\)|\r")
 def out(i=0): return ANSI.sub("",d.execute_script("return __t.out(%d)"%i))
@@ -32,4 +36,4 @@ try:
     boot=out(); P("boot log: WARNING lines:",len([l for l in boot.split("\n") if "WARNING" in l]),"| Failed lines:",[l[:110] for l in boot.split("\n") if "Failed" in l][:4])
     exec(open(os.environ["CMDS"]).read())
 finally:
-    d.quit(); srv.terminate()
+    d.quit()

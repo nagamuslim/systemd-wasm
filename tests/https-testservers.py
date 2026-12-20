@@ -1,5 +1,6 @@
 import http.server, ssl, threading, functools, sys
-D='/home/claude/web/www'; C='/home/claude/web/certs/'
+import os
+D=os.environ.get('WWW_DIR','./www'); C=os.environ.get('CERT_DIR','./certs').rstrip('/')+'/'
 def serve(port, crt, key):
     h=functools.partial(http.server.SimpleHTTPRequestHandler, directory=D)
     h.log_message=lambda *a,**k:None

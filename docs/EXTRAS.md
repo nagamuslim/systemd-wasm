@@ -26,10 +26,10 @@ Patches: `source/patches/0002-systemd-userdbd-socket-activate-wasm-clone.patch` 
 (runit applets still call `vfork()`, which this libc does not declare; they now use `bb_clone()`).
 
 ## Tests
-`source/tests/extras_checks.py` (36 checks) is driver-independent. `t9_extras.py` runs it in the browser harness like `t7_suite.py`
-(NOT run here); `t9_extras_node.py WEBDIR` runs it with the Node runtime (run here: 36/36 on the new image, 11/36 on the previous image,
-which is the expected result because the extras are missing there). `t7_suite.py` runs them only with `T7_EXTRAS=1`, because t7 boots
-`initramfs-systemd2` which has no extras.
+`source/tests/extras_checks.py` (36 checks) is driver-independent. `python3 source/tests/run_tests.py --web WEBDIR extras` runs it with the
+Node runtime (no browser). One check (stopping busybox-runit.service) is reported as SKIP when the console shell is itself supervised by that
+service, which is the case on an image built with `--runit-terms` such as the shipped one: stopping the service would kill the shell.
+The browser versions (`t9_extras.py`, `t7_suite.py`) were removed; their logic is `suite_t7.py` / `extras_checks.py`.
 
 ## Putting it in the base image instead (source route, NOT run)
 `initramfs-systemd2` comes from `source/build/mk-sdroot2.sh` + `full-rebuild2.sh`, which use the original author's `/home/claude/work` tree

@@ -48,7 +48,7 @@
         "systemd-bump"
       ],
       "prBodyNotes": [
-        "Before merging: `git apply --check source/patches/*.patch` against the new tag, rebuild with `source/build/build-extras.sh` + `scripts/build_base.py`, and run `source/tests/t7_suite.py` / `t4_suite.py`.",
+        "Before merging: `git apply --check source/patches/*.patch` against the new tag, rebuild with `source/build/build-extras.sh` + `scripts/build_base.py`, and run `python3 source/tests/run_tests.py --web <web checkout>`.",
         "Not updated by Renovate (no `v` prefix or build paths): `scripts/build_base.py` (os-release), `source/build/rebuild.sh`, `source/build/mk-sdroot2.sh`, the tests' version assertions."
       ]
     },

@@ -27,7 +27,7 @@ for i in 1 2 3 4 5 6 7; do
   { true < /dev/hvc$i; } 2>/dev/null || continue
   d=/var/service/shell-hvc$i
   [ -d $d ] || mkdir -p $d
-  printf '#!/bin/sh\nexec /usr/lib/runit/shell-run hvc%s\n' $i > $d/run
+  printf '#!/bin/sh\\nexec /usr/lib/runit/shell-run hvc%s\\n' $i > $d/run
   chmod 755 $d/run
 done
 exit 0
