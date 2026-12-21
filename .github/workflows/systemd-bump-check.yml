@@ -1,0 +1,55 @@
+name: systemd bump check
+# Runs on every PR that changes the systemd tag (Renovate's `renovate/systemd`, `renovate/major-systemd`) or the port's build/patches/tests.
+# What it proves, in order: the patches still apply (or can be rebased by a 3-way merge) -> core+extras build for that tag -> an image made from the
+# new binaries boots and passes source/tests (core extras net t7 dbus).   DRAFT: written against the local scripts, not yet run on GitHub Actions.
+on:
+  pull_request:
+    paths: ['source/build/SYSTEMD_TAG', 'source/build/*.sh', 'source/build/*.py', 'source/patches/**', 'source/tests/**', 'scripts/swap_binaries.py', 'scripts/refresh-patches.sh', 'renovate.json', '.github/workflows/systemd-bump-check.yml']
+  workflow_dispatch:
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: { DISTRO_REPO: nagamuslim/distro, APK_RELEASE: apk-wasm32-1 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Tag and patch check
+        id: patches
+        run: |
+          echo "tag=$(cat source/build/SYSTEMD_TAG)" >> "$GITHUB_OUTPUT"
+          TAG=$(cat source/build/SYSTEMD_TAG); MAJ=${TAG%%.*}
+          if [ -d "source/patches/$MAJ" ]; then D=source/patches/$MAJ; else D=source/patches; fi
+          git clone -q --depth 1 -b "$TAG" https://github.com/systemd/systemd /tmp/sd-check && cd /tmp/sd-check
+          for p in "$GITHUB_WORKSPACE/$D"/[0-9]*.patch; do git apply --check "$p" && echo "ok $(basename $p)" || { echo "::error::$(basename $p) does not apply to $TAG; run scripts/refresh-patches.sh $TAG"; echo "failed=1" >> "$GITHUB_OUTPUT"; }; done
+      - name: Try an automatic 3-way patch rebase (only when a patch failed)
+        if: steps.patches.outputs.failed == '1'
+        run: |
+          bash scripts/refresh-patches.sh "$(cat source/build/SYSTEMD_TAG)" || { echo "::error::patches need a manual rebase, see the conflicting files above"; exit 1; }
+          git diff --stat source/patches
+      - name: Toolchain (clang-19, wasm32 sysroot from tombl/musl + tombl/linux headers)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev-wasm32 meson ninja-build gperf python3-jinja2 pkg-config cpio xz-utils flex bison bc make rsync
+          git clone -q --depth 1 https://github.com/$DISTRO_REPO "$RUNNER_TEMP/distro"
+          cd "$RUNNER_TEMP/distro" && bash rebuild-sysroot.sh && echo "SYSROOT=$PWD/sysroot" >> "$GITHUB_ENV" && echo "KIT=$PWD" >> "$GITHUB_ENV"
+      - name: Library apks (util-linux, openssl, zlib, xz, linux-pam) into one deps prefix
+        run: |
+          mkdir -p "$RUNNER_TEMP/deps"; cd "$RUNNER_TEMP"
+          for a in util-linux openssl zlib xz linux-pam; do
+            f=$(curl -fsSL "https://api.github.com/repos/$DISTRO_REPO/releases/tags/$APK_RELEASE" | python3 -c "import json,sys;print(next(x['name'] for x in json.load(sys.stdin)['assets'] if x['name'].startswith('$a-') and x['name'].endswith('.apk')))")
+            curl -fsSL -o "$f" "https://github.com/$DISTRO_REPO/releases/download/$APK_RELEASE/$f"; python3 "$GITHUB_WORKSPACE/source/build/apkx.py" "$f" "$RUNNER_TEMP/deps"
+          done
+          echo "DEPS=$RUNNER_TEMP/deps" >> "$GITHUB_ENV"
+      - name: Build core + extras for the tag
+        run: |
+          export WORK=$RUNNER_TEMP/work OUT=$RUNNER_TEMP/out; mkdir -p "$WORK" "$OUT"
+          . "$KIT/env.sh"; bash source/build/build-extras.sh && bash source/build/build-core.sh
+      - name: Image from the new binaries and the test suite
+        run: |
+          git clone -q --depth 1 https://github.com/nagamuslim/web "$RUNNER_TEMP/web"
+          python3 scripts/swap_binaries.py "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/out/core" "$RUNNER_TEMP/out/extras"
+          mv "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz"
+          SYSTEMD_VERSION=$(cat source/build/SYSTEMD_TAG | tr -d v) python3 source/tests/run_tests.py --web "$RUNNER_TEMP/web" core extras net t7 dbus
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: systemd-bump-results, path: source/tests/last_results_*.json, if-no-files-found: ignore }
