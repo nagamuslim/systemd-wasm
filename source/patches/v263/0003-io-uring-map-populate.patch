@@ -1,0 +1,16 @@
+diff --git a/src/basic/io-uring-util.c b/src/basic/io-uring-util.c
+index 10cdf56..a8571e3 100644
+--- a/src/basic/io-uring-util.c
++++ b/src/basic/io-uring-util.c
+@@ -9,6 +9,11 @@
+ #include "io-uring-util.h"
+ #include "time-util.h"
+ 
++#ifndef MAP_POPULATE
++/* wasm32 no-MMU port: MAP_POPULATE does not exist (and io_uring is not supported by this kernel anyway) */
++#  define MAP_POPULATE 0
++#endif
++
+ static int io_uring_setup(unsigned entries, struct io_uring_params *p) {
+         return RET_NERRNO((int) syscall(__NR_io_uring_setup, entries, p));
+ }
