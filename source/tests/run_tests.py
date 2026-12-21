@@ -5,6 +5,7 @@ Groups (each boots its own VM, so they cannot disturb each other):
     core    service manager + core daemons, no fixtures           (suite_core.py)
     extras  busybox-runit and the extra systemd programs, net=host (extras_checks.py, was t9)
     net     eth0 / networkd / resolved on net=host                (suite_net.py, assertion form of tests/cmds/cmds1+3)
+    dbus    system bus checks (identity, names, credentials, policy, activation, monitor, reload/restart); dbus-broker extras if installed (suite_dbus.py)
     t7      journald, tmpfiles, sysusers, dbus, logind, PAM, networkd, sysext, resolved, DoT; boots with extra-testfixtures.cpio.xz
 Needs Node >= 22.3 and a `web` checkout (WEB_DIR or ../../web) whose lowland.js has the `overlays` option for the t7 group.
 Browser backend (same suites, real browser): python3 source/tests/run_tests.py --backend browser [group ...]
@@ -17,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 ANSI = re.compile(r"\x1b\[[0-9;:?]*[a-zA-Z]|\x1b[PX^_].*?\x1b\\|\x1b\][^\x07]*\x07")
 BACKEND = 'node'
 GROUPS = {'core': dict(net='none', overlays=[]), 'extras': dict(net='host', overlays=[]),
-          'net': dict(net='host', overlays=[]), 't7': dict(net='none', overlays=['extra-testfixtures.cpio.xz'])}
+          'net': dict(net='host', overlays=[]), 't7': dict(net='none', overlays=['extra-testfixtures.cpio.xz']),
+          'dbus': dict(net='none', overlays=[])}
 
 class Node:
     def __init__(self, web, net, overlays):
@@ -90,6 +92,7 @@ def run_group(name, web):
         elif name == 'extras': import extras_checks; extras_checks.run(vm.sh, check, net=True)
         elif name == 'net': import suite_net; suite_net.run(vm.sh, check)
         elif name == 't7': import suite_t7; suite_t7.run(vm.sh, check, vm.bootlog)
+        elif name == 'dbus': import suite_dbus; suite_dbus.run(vm.sh, check)
     except Exception as e:
         check(f'{name}: runner crashed', False, f'{type(e).__name__}: {e}')
     finally:
