@@ -71,7 +71,6 @@ def entry(ino, name, mode, data=b""):
 D, X, F, L = 0o040755, 0o100755, 0o100644, 0o120777
 items = [
     ("etc", D), ("etc/systemd", D), ("etc/systemd/system", D),
-    ("etc/systemd/system/terms.service", L, b"/dev/null"),                       # mask: runit owns the terminals now
     ("etc/systemd/system/busybox-runit.service.d", D),
     ("etc/systemd/system/busybox-runit.service.d/terms.conf", F, DROPIN),
     ("usr", D), ("usr/lib", D), ("usr/lib/runit", D),

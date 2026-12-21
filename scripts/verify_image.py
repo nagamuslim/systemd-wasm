@@ -35,13 +35,8 @@ def need(name, cond=True):
         bad.append(("missing " if cond else "unexpected ") + name)
 
 
-for name in (
-    "init",
-    "usr/lib/systemd/systemd",
-    "bin/busybox",
-    "usr/lib/terms-start.sh",
-    "etc/systemd/system/terms.service",
-):
+for name in ("init", "usr/lib/systemd/systemd", "bin/busybox") + (
+        () if variant == "runit-terms" else ("usr/lib/terms-start.sh", "etc/systemd/system/terms.service")):
     need(name)
 
 S_IFMT, S_IFLNK = 0o170000, 0o120000
@@ -64,8 +59,10 @@ elif variant in ("default", "runit-terms"):
             "etc/systemd/system/busybox-runit.service.d/terms.conf",
         ):
             need(name)
-        if not masked:
-            bad.append("terms.service is not masked (symlink to /dev/null)")
+        if terms_service is not None:
+            bad.append("terms.service must be absent in the runit-terms image (it is removed at build time, not masked)")
+        if "etc/systemd/system/multi-user.target.wants/terms.service" in entries:
+            bad.append("dangling multi-user.target.wants/terms.service link")
     elif masked:
         bad.append("default image must not mask terms.service")
 else:

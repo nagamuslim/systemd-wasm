@@ -95,6 +95,10 @@ if '--runit-terms' in sys.argv:
     for n, e in read(rt).items():
         if stat.S_ISDIR(e['mode']) and n in B: continue
         B[n] = e
+    # runit owns the terminals, so terms.service (and the helper only it uses) are REMOVED from this image rather than masked: the base is built right
+    # here, nothing has to be overridden, and nothing else references them (shell@.service stays for `systemctl start shell@hvcN`).
+    for n in ('etc/systemd/system/terms.service', 'etc/systemd/system/multi-user.target.wants/terms.service', 'usr/lib/terms-start.sh'):
+        B.pop(n, None)
 
 # 3. users
 def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]
