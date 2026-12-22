@@ -71,6 +71,6 @@ jobs:
           python3 scripts/swap_binaries.py "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/out/core" "$RUNNER_TEMP/out/extras" --add "$RUNNER_TEMP/broker"
           mv "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz"
           SYSTEMD_VERSION=$(cat source/build/SYSTEMD_TAG | tr -d v) python3 source/tests/run_tests.py --web "$RUNNER_TEMP/web" core extras net t7 dbus
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: systemd-bump-results, path: source/tests/last_results_*.json, if-no-files-found: ignore }
