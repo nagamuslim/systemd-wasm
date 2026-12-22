@@ -51,6 +51,8 @@ ninja -C bc $PAMOBJS > "$WORK/ninja-pam.log" 2>&1 || { grep -E "error|FAILED" "$
 python3 "$DEPS/lib/pam-static/make-registry.py" "$DEPS/lib/pam-static" "$OUT/pam/libpam-static.a" "pam_systemd.so=$OUT/pam/pam_systemd.o"
 PAM_TARGETS="systemd-executor"
 HAVE_PLAIN=$(for t in $HAVE; do case " systemd-resolved $PAM_TARGETS " in *" $t "*) ;; *) echo $t;; esac; done)
+# v262 and older build systemd-networkd as its own program (v263 makes it a symlink to networkctl, handled below)
+ninja -C bc -t commands systemd-networkd 2>/dev/null | grep -q 'ln -fs networkctl systemd-networkd' || { ninja -C bc -t query systemd-networkd >/dev/null 2>&1 && HAVE_PLAIN="$HAVE_PLAIN systemd-networkd"; }
 python3 "$HERE/link-extras.py" bc "$OUT/core" "$WORK/libs-core.txt" $HAVE_PLAIN
 for t in $PAM_TARGETS; do case " $HAVE " in *" $t "*) EXTRA_LIBS="$EXTRA_LIBS $OUT/pam/libpam-static.a $DEPS/lib/libpam.a" python3 "$HERE/link-extras.py" bc "$OUT/core" "$WORK/libs-core.txt" $t;; esac; done
 case " $HAVE " in *" systemd-resolved "*)

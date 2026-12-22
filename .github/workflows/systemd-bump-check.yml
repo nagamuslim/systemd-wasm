@@ -10,7 +10,8 @@ jobs:
   bump:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env: { DISTRO_REPO: nagamuslim/distro, APK_RELEASE: apk-wasm32-1 }
+    # DISTRO_REF: the distro branch that has the linux-pam / libarchive recipes and wasm-meson (use `main` once those are merged)
+    env: { DISTRO_REPO: nagamuslim/distro, DISTRO_REF: main, APK_RELEASE: apk-wasm32-1 }
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
@@ -27,19 +28,31 @@ jobs:
         run: |
           bash scripts/refresh-patches.sh "$(cat source/build/SYSTEMD_TAG)" || { echo "::error::patches need a manual rebase, see the conflicting files above"; exit 1; }
           git diff --stat source/patches
-      - name: Toolchain (clang-19, wasm32 sysroot from tombl/musl + tombl/linux headers)
+      - name: Toolchain (clang-19) and the wasm32 sysroot (tombl/musl + tombl/linux headers)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev-wasm32 meson ninja-build gperf python3-jinja2 pkg-config cpio xz-utils flex bison bc make rsync
-          git clone -q --depth 1 https://github.com/$DISTRO_REPO "$RUNNER_TEMP/distro"
-          cd "$RUNNER_TEMP/distro" && bash rebuild-sysroot.sh && echo "SYSROOT=$PWD/sysroot" >> "$GITHUB_ENV" && echo "KIT=$PWD" >> "$GITHUB_ENV"
-      - name: Library apks (util-linux, openssl, zlib, xz, linux-pam) into one deps prefix
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev-wasm32 meson ninja-build cmake gperf python3-jinja2 pkg-config cpio xz-utils flex bison bc make rsync libssl-dev zlib1g-dev
+          git clone -q --depth 1 --branch "$DISTRO_REF" https://github.com/$DISTRO_REPO "$RUNNER_TEMP/distro"
+          cd "$RUNNER_TEMP/distro"
+          # rebuild-sysroot.sh was written for root and runs a bare `apt-get install` (exit 100 as the runner user); the tools are installed above
+          sed -i '/^apt-get install/d' rebuild-sysroot.sh
+          W="$RUNNER_TEMP/sysroot-build" bash rebuild-sysroot.sh >/dev/null
+          cp -r "$RUNNER_TEMP/sysroot-build/sysroot" sysroot
+          echo "KIT=$PWD" >> "$GITHUB_ENV"; echo "SYSROOT=$PWD/sysroot" >> "$GITHUB_ENV"; echo "DEPS=$PWD/deps" >> "$GITHUB_ENV"
+      - name: Library apks. util-linux, openssl, zlib, xz from the release; linux-pam and libarchive built from the distro recipes
         run: |
-          mkdir -p "$RUNNER_TEMP/deps"; cd "$RUNNER_TEMP"
-          for a in util-linux openssl zlib xz linux-pam; do
-            f=$(curl -fsSL "https://api.github.com/repos/$DISTRO_REPO/releases/tags/$APK_RELEASE" | python3 -c "import json,sys;print(next(x['name'] for x in json.load(sys.stdin)['assets'] if x['name'].startswith('$a-') and x['name'].endswith('.apk')))")
-            curl -fsSL -o "$f" "https://github.com/$DISTRO_REPO/releases/download/$APK_RELEASE/$f"; python3 "$GITHUB_WORKSPACE/source/build/apkx.py" "$f" "$RUNNER_TEMP/deps"
+          mkdir -p "$DEPS" "$RUNNER_TEMP/apks"; cd "$RUNNER_TEMP/apks"
+          assets=$(curl -fsSL "https://api.github.com/repos/$DISTRO_REPO/releases/tags/$APK_RELEASE")
+          for a in util-linux openssl zlib xz; do
+            f=$(python3 -c "import json,sys;print(next(x['name'] for x in json.load(sys.stdin)['assets'] if x['name'].startswith('$a-') and x['name'].endswith('.apk')))" <<<"$assets")
+            curl -fsSL -O "https://github.com/$DISTRO_REPO/releases/download/$APK_RELEASE/$f"; python3 "$GITHUB_WORKSPACE/source/build/apkx.py" "$f" "$DEPS"
           done
-          echo "DEPS=$RUNNER_TEMP/deps" >> "$GITHUB_ENV"
+          # wasm-port packs with a native apk-tools; build it once (about a minute)
+          git clone -q --depth 1 --branch v3.0.5 https://github.com/alpinelinux/apk-tools "$RUNNER_TEMP/apk-tools"
+          meson setup "$RUNNER_TEMP/apk-tools/build" "$RUNNER_TEMP/apk-tools" -Dlua=disabled -Dpython=disabled -Ddocs=disabled -Dhelp=disabled -Dtests=disabled >/dev/null && ninja -C "$RUNNER_TEMP/apk-tools/build" >/dev/null
+          ln -sf "$RUNNER_TEMP/apk-tools/build/src/apk" "$KIT/bin/apk"
+          # these two are not in the published release yet: build them from the recipes (no --web: the guest test is skipped); INSTALL_DEP=1 unpacks them into $DEPS
+          . "$KIT/env.sh"
+          for r in linux-pam libarchive; do "$KIT/bin/wasm-port" "$KIT/recipes/$r" --work "$RUNNER_TEMP/port-$r" | tail -1; done
       - name: Build core + extras for the tag
         run: |
           export WORK=$RUNNER_TEMP/work OUT=$RUNNER_TEMP/out; mkdir -p "$WORK" "$OUT"
