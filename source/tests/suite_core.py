@@ -5,6 +5,13 @@ import re
 SC = "systemctl --no-pager --no-ask-password "
 UD = "/etc/systemd/system"
 
+import os, re as _re
+def _expected_version():
+    """systemd version the image must report: SYSTEMD_VERSION env, else the tag Renovate keeps in source/build/SYSTEMD_TAG."""
+    if os.environ.get("SYSTEMD_VERSION"): return os.environ["SYSTEMD_VERSION"]
+    m = _re.search(r'v([0-9.]+)', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "SYSTEMD_TAG")).read())
+    return m.group(1) if m else "262.2"
+EXPECT = _expected_version()
 def last(o):
     # NOT o.endswith("active"): "inactive" ends with "active"
     return o.strip().split("\n")[-1].strip() if o.strip() else ""
@@ -26,7 +33,7 @@ def run(sh, check):
     check("systemd-run transient unit succeeds", "result: success" in o and "rc=0" in o, o)
     o = sh("systemd-run --no-ask-password --wait --collect -p Environment=PATH=/bin /bin/false 2>&1; echo rc=$?")
     check("systemd-run failing unit is reported", "result: exit-code" in o and "rc=1" in o, o)
-    o = sh("systemctl --version | head -1"); check("systemctl --version is 262.2", "262.2" in o, o)
+    o = sh("systemctl --version | head -1"); check("systemctl --version is %s" % EXPECT, EXPECT in o, o)
     # ---- service lifecycle (from t4_suite.py)
     o = sh(unit("nc-sleeper.service", "[Service]\nExecStart=/bin/sleep 3600\n") + SC + "start nc-sleeper.service; " + SC + "is-active nc-sleeper.service")
     check("runtime unit: daemon-reload + start -> active", last(o) == "active", o)

@@ -1,0 +1,176 @@
+diff --git a/src/socket-activate/socket-activate.c b/src/socket-activate/socket-activate.c
+index 9152e07..4ffca62 100644
+--- a/src/socket-activate/socket-activate.c
++++ b/src/socket-activate/socket-activate.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ 
++#include <sched.h>
+ #include <sys/epoll.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -199,7 +200,12 @@ static int exec_process(char * const *argv, int start_fd, size_t n_fds) {
+                 if (r < 0)
+                         return r;
+ 
+-                r = strv_extendf(&envp, "LISTEN_PID=" PID_FMT, getpid_cached());
++                r = strv_extendf(&envp, "LISTEN_PID=" PID_FMT, 
++#ifdef __wasm__
++                                 (pid_t) getpid());
++#else
++                                 getpid_cached());
++#endif
+                 if (r < 0)
+                         return r;
+ 
+@@ -252,6 +258,17 @@ static int exec_process(char * const *argv, int start_fd, size_t n_fds) {
+         return log_error_errno(r, "Failed to execute '%s': %m", joined);
+ }
+ 
++#ifdef __wasm__
++struct wasm_activate { char * const *argv; int fd; };
++
++static int wasm_activate_child(void *p) {
++        struct wasm_activate *a = p;
++        (void) signal(SIGCHLD, SIG_DFL);
++        (void) exec_process(a->argv, a->fd, 1);
++        _exit(EXIT_FAILURE);
++}
++#endif
++
+ static int fork_and_exec_process(char * const *argv, int fd) {
+         _cleanup_free_ char *joined = NULL;
+         int r;
+@@ -264,6 +281,16 @@ static int fork_and_exec_process(char * const *argv, int fd) {
+                 return log_oom();
+ 
+         _cleanup_(pidref_done) PidRef child_pidref = PIDREF_NULL;
++#ifdef __wasm__
++        static uint8_t stack[64*1024] __attribute__((aligned(16)));
++        struct wasm_activate w = { argv, fd };
++        pid_t pid = clone(wasm_activate_child, stack + sizeof(stack), CLONE_VM|CLONE_VFORK|SIGCHLD, &w);
++        if (pid < 0)
++                return log_error_errno(errno, "Failed to spawn process: %m");
++        r = pidref_set_pid(&child_pidref, pid);
++        if (r < 0)
++                return r;
++#else
+         r = pidref_safe_fork(
+                         "(activate)",
+                         FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_RLIMIT_NOFILE_SAFE|FORK_LOG,
+@@ -276,6 +303,8 @@ static int fork_and_exec_process(char * const *argv, int fd) {
+                 _exit(EXIT_FAILURE);
+         }
+ 
++#endif
++
+         log_info("Spawned '%s' as PID " PID_FMT ".", joined, child_pidref.pid);
+         return 0;
+ }
+diff --git a/src/userdb/userdbd-manager.c b/src/userdb/userdbd-manager.c
+index cbdb6f1..8d99867 100644
+--- a/src/userdb/userdbd-manager.c
++++ b/src/userdb/userdbd-manager.c
+@@ -1,6 +1,10 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ 
++#include <sched.h>
++#include <signal.h>
++#include <stdio.h>
+ #include <stdlib.h>
++#include <sys/prctl.h>
+ #include <unistd.h>
+ 
+ #include "sd-daemon.h"
+@@ -153,6 +157,70 @@ static size_t manager_current_workers(Manager *m) {
+         return set_size(m->workers_fixed) + set_size(m->workers_dynamic);
+ }
+ 
++#ifdef __wasm__
++/* No fork() here: clone(CLONE_VM|CLONE_VFORK) shares memory and suspends the parent until execve().
++ * The child therefore only writes its own PID into a buffer the parent prepared, and execs. */
++struct wasm_worker { int listen_fd; char **envp; char *listen_pid; size_t listen_pid_size; };
++
++static int wasm_worker_child(void *p) {
++        struct wasm_worker *w = p;
++        sigset_t none;
++
++        (void) prctl(PR_SET_PDEATHSIG, SIGTERM);
++        for (int sig = 1; sig < _NSIG; sig++)
++                (void) signal(sig, SIG_DFL);
++        sigemptyset(&none);
++        (void) sigprocmask(SIG_SETMASK, &none, NULL);
++
++        if (w->listen_fd == 3) {
++                if (fd_cloexec(3, false) < 0)
++                        _exit(EXIT_FAILURE);
++        } else if (dup2(w->listen_fd, 3) < 0)
++                _exit(EXIT_FAILURE);
++
++        snprintf(w->listen_pid, w->listen_pid_size, "LISTEN_PID=%d", (int) getpid());
++        execve(SYSTEMD_USERWORK_PATH, STRV_MAKE(SYSTEMD_USERWORK_PATH, "xxxxxxxxxxxxxxxx"), w->envp);
++        _exit(EXIT_EXEC);
++}
++
++static int wasm_start_worker(Manager *m, bool fixed, PidRef *ret) {
++        static uint8_t stack[64*1024] __attribute__((aligned(16)));
++        _cleanup_strv_free_ char **envp = NULL;
++        char listen_pid[32] = "LISTEN_PID=";
++        int r;
++
++        envp = strv_copy(environ);
++        if (!envp)
++                return -ENOMEM;
++        r = strv_env_assign(&envp, "LISTEN_PID", "0");
++        if (r >= 0)
++                r = strv_env_assign(&envp, "LISTEN_FDS", "1");
++        if (r >= 0)
++                r = strv_env_assign(&envp, "USERDB_FIXED_WORKER", one_zero(fixed));
++        if (r < 0)
++                return r;
++        (void) strv_env_unset(envp, "LISTEN_PIDFDID");
++
++        /* Swap the placeholder entry for the writable buffer, and restore it before the strv is freed. */
++        char **slot = NULL;
++        STRV_FOREACH(e, envp)
++                if (startswith(*e, "LISTEN_PID="))
++                        slot = e;
++        assert(slot);
++        char *saved = *slot;
++        *slot = listen_pid;
++
++        struct wasm_worker w = { m->listen_fd, envp, listen_pid, sizeof(listen_pid) };
++        pid_t pid = clone(wasm_worker_child, stack + sizeof(stack), CLONE_VM|CLONE_VFORK|SIGCHLD, &w);
++        r = pid < 0 ? -errno : 0;
++        *slot = saved;
++        if (r < 0)
++                return r;
++
++        return pidref_set_pid(ret, pid);
++}
++#endif
++
+ static int start_one_worker(Manager *m) {
+         _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
+         bool fixed;
+@@ -163,6 +231,11 @@ static int start_one_worker(Manager *m) {
+         fixed = set_size(m->workers_fixed) < USERDB_WORKERS_MIN;
+ 
+         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
++#ifdef __wasm__
++        r = wasm_start_worker(m, fixed, &pidref);
++        if (r < 0)
++                return log_error_errno(r, "Failed to spawn new worker child: %m");
++#else
+         r = pidref_safe_fork_full(
+                         "(sd-worker)",
+                         /* stdio_fds= */ NULL,
+@@ -225,6 +298,8 @@ static int start_one_worker(Manager *m) {
+                 _exit(ERRNO_IS_NEG_RESOURCE(r) ? EXIT_FAILURE : EXIT_EXEC);
+         }
+ 
++#endif
++
+         r = event_add_child_pidref(m->event, &source, &pidref, WEXITED, on_worker_exit, m);
+         if (r < 0)
+                 return log_error_errno(r, "Failed to watch child " PID_FMT ": %m", pidref.pid);

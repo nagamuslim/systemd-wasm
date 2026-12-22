@@ -7,12 +7,12 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "systemd release tag that the port is built from (git clone ... -b vNNN.N https://github.com/systemd/systemd)",
+      "description": "systemd release tag that the port is built from (the single line in source/build/SYSTEMD_TAG, read by build-extras.sh, build-core.sh and the test suite)",
       "managerFilePatterns": [
-        "/^source/build/build-extras\\.sh$/"
+        "/^source/build/SYSTEMD_TAG$/"
       ],
       "matchStrings": [
-        "-b (?<currentValue>v\\d+(?:\\.\\d+)?) https://github\\.com/systemd/systemd\\s"
+        "^(?<currentValue>v\\d+(?:\\.\\d+)?)\\s*$"
       ],
       "depNameTemplate": "systemd",
       "packageNameTemplate": "https://github.com/systemd/systemd",
@@ -48,8 +48,8 @@
         "systemd-bump"
       ],
       "prBodyNotes": [
-        "Before merging: `git apply --check source/patches/*.patch` against the new tag, rebuild with `source/build/build-extras.sh` + `scripts/build_base.py`, and run `python3 source/tests/run_tests.py --web <web checkout>`.",
-        "Not updated by Renovate (no `v` prefix or build paths): `scripts/build_base.py` (os-release), `source/build/rebuild.sh`, `source/build/mk-sdroot2.sh`, the tests' version assertions."
+        "Before merging: the `systemd bump check` workflow must be green (patches apply, core+extras build, `run_tests.py` core/extras/net/t7/dbus pass). If it reports a patch conflict: `git apply --3way` the patches from source/patches/<previous major>/ onto the new tag and commit them to source/patches/<new major>/.",
+        "Not updated by Renovate (no `v` prefix or build paths): `scripts/build_base.py` (os-release), `source/build/rebuild.sh`, `source/build/mk-sdroot2.sh`."
       ]
     },
     {

@@ -15,7 +15,7 @@ for t in targets:
     r = subprocess.run(['ninja', '-C', B] + objs + seen, capture_output=True, text=True, env=env)
     if r.returncode: sys.exit(f'COMPILE FAIL {t}: ' + '\n'.join(l for l in r.stdout.split('\n') if 'error' in l)[:600])
     cmd = [f'{compat}/wasmcc-meson', '-o', f'{OUT}/{t}'] + objs + ['-Wl,--gc-sections', '-Wl,--wrap=ftruncate', '-Wl,--wrap=fsync',
-           '-Wl,--wrap=fdatasync', f'{compat}/mmap_shim.o', f'{compat}/wasm_compat.o'] + seen + ['-lm', f'{compat}/libucontext.a']
+           '-Wl,--wrap=fdatasync', f'{compat}/mmap_shim.o', f'{compat}/wasm_compat.o'] + os.environ.get('EXTRA_OBJS', '').split() + seen + ['-lm'] + os.environ.get('EXTRA_LIBS', '').split() + [f'{compat}/libucontext.a']
     r = subprocess.run(cmd, cwd=B, capture_output=True, text=True, env=env)
     if r.returncode: sys.exit(f'LINK FAIL {t}: ' + r.stderr[-900:])
     print('ok', t, os.path.getsize(f'{OUT}/{t}') // 1024, 'K', flush=True)

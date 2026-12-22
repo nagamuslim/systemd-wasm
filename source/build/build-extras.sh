@@ -8,14 +8,17 @@
 # Resumable: run it again if a tool timeout stops it. Output: $OUT/extras/<program>
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+# systemd release tag the port is built from: source/build/SYSTEMD_TAG (the one place Renovate edits); override with SYSTEMD_TAG=... to try another.
+: "${SYSTEMD_TAG:=$(cat "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/SYSTEMD_TAG")}"   # the tag lives in source/build/SYSTEMD_TAG (Renovate bumps that file); env SYSTEMD_TAG overrides
+# patches: source/patches/<major>/ (e.g. v263/) when it exists, else source/patches/ (the series written for 262)
+PATCHDIR="$ROOT/source/patches"; [ -d "$PATCHDIR/${SYSTEMD_TAG%%.*}" ] && PATCHDIR="$PATCHDIR/${SYSTEMD_TAG%%.*}"
 WORK=${WORK:-$PWD/work-systemd}; OUT=${OUT:-$PWD/out}
 : "${SYSROOT:?set SYSROOT to the wasm32 musl sysroot}"
 export SYSROOT WASMCC_LINUX_DEFS=1 COMPAT=$WORK/compat
 mkdir -p "$WORK" "$OUT/extras" "$COMPAT/pc"; cd "$WORK"
 if [ ! -f systemd/.patched ]; then
-  rm -rf systemd; git clone -q --depth 1 -b v262.2 https://github.com/systemd/systemd systemd
-  git -C systemd apply "$ROOT/source/patches/0001-wasm32-arch-and-elf-notes.patch"
-  git -C systemd apply "$ROOT/source/patches/0002-systemd-userdbd-socket-activate-wasm-clone.patch"
+  rm -rf systemd; git clone -q --depth 1 -b "$SYSTEMD_TAG" https://github.com/systemd/systemd systemd
+  for p in "$PATCHDIR"/[0-9]*.patch; do git -C systemd apply "$p" || { echo "PATCH FAILED: $p (rebase it onto $SYSTEMD_TAG: git apply --3way)" >&2; exit 1; }; done
   touch systemd/.patched
 fi
 if [ ! -f "$COMPAT/libucontext.a" ]; then
