@@ -41,7 +41,7 @@ jobs:
         run: bash scripts/ci-build-variants.sh
 
       - name: Keep the images
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: images
           path: dist/
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Download built images
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: images
           path: dist/
