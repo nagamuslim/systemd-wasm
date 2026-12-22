@@ -17,7 +17,7 @@ busybox-runit.service -> multi-user). `systemd-time-wait-sync` is left off, as u
 ```
 export SYSROOT=<wasm32 musl sysroot>            # e.g. tombl/distro rebuild-sysroot.sh; needs clang-19 lld-19 llvm-19 meson ninja gperf python3-jinja2
 WASMCC_DIR=<dir with wasmcc> bash source/build/build-busybox-runit.sh      # -> out/busybox   (tombl/busybox 4ad91c87 + patches/busybox/0001 + busybox-runit.config)
-bash source/build/build-extras.sh                                           # -> out/extras/*  (systemd v262.2 + patches 0001 + 0002; resumable)
+bash source/build/build-extras.sh                                           # -> out/extras/*  (systemd v262.3 + patches 0001 + 0002; resumable)
 python3 scripts/make_extras_overlays.py --extras out/extras --busybox out/busybox --systemd-src work-systemd/systemd --out inputs
 python3 scripts/build_base.py .                                             # -> web/initramfs-systemd3.cpio.xz
 ```

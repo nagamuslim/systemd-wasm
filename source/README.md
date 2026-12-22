@@ -1,4 +1,4 @@
-# systemd v262.2 (stripped) on the tombl/linux wasm kernel  -  release 4
+# systemd v262.3 (stripped) on the tombl/linux wasm kernel  -  release 4
 
 > Historical notes for the port's release 4 (initramfs-systemd2). The shipped initramfs-systemd3 differs: test fixtures were
 > moved to extra-testfixtures, and /usr plus /etc extensions are handled by ../scripts/sysext/. The "usr-rw" overlay and the

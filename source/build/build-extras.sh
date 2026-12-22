@@ -3,7 +3,7 @@
 # systemd-cgtop systemd-path systemd-socket-activate + systemd-oomd/-localed/-timedated/-timesyncd/-userdbd(+userwork)
 # /-time-wait-sync/-xdg-autostart-(generator|condition). NOT built: systemd-homed (needs libcrypt/openssl/libfdisk/
 # libcryptsetup and forks), systemd-modules-load (needs libkmod; the kernel has no module support).
-# Same source as the port: systemd v262.2 + patches/0001 (port) + patches/0002 (userdbd, socket-activate: no fork()).
+# Same source as the port: systemd v262.3 + patches/0001 (port) + patches/0002 (userdbd, socket-activate: no fork()).
 # Needs: meson ninja gperf python3-jinja2 pkg-config clang-19 lld-19 llvm-19, SYSROOT = wasm32 musl sysroot.
 # Resumable: run it again if a tool timeout stops it. Output: $OUT/extras/<program>
 set -e
