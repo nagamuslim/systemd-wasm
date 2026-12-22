@@ -52,15 +52,23 @@ jobs:
           ln -sf "$RUNNER_TEMP/apk-tools/build/src/apk" "$KIT/bin/apk"
           # these two are not in the published release yet: build them from the recipes (no --web: the guest test is skipped); INSTALL_DEP=1 unpacks them into $DEPS
           . "$KIT/env.sh"
-          for r in linux-pam libarchive; do "$KIT/bin/wasm-port" "$KIT/recipes/$r" --work "$RUNNER_TEMP/port-$r" | tail -1; done
+          for r in expat linux-pam libarchive; do "$KIT/bin/wasm-port" "$KIT/recipes/$r" --work "$RUNNER_TEMP/port-$r" | tail -1; done
       - name: Build core + extras for the tag
         run: |
           export WORK=$RUNNER_TEMP/work OUT=$RUNNER_TEMP/out; mkdir -p "$WORK" "$OUT"
           . "$KIT/env.sh"; bash source/build/build-extras.sh && bash source/build/build-core.sh
+      - name: dbus-broker, built against the libsystemd of this very build
+        # systemd does not need dbus to BUILD, only to run; dbus-broker needs libsystemd to build, and that library only exists once the patched systemd is built.
+        # So the order is: systemd -> libsystemd staged into $DEPS -> dbus-broker (distro recipe). The distro repo cannot build it on its own (.no-ci there).
+        run: |
+          export WORK=$RUNNER_TEMP/work; . "$KIT/env.sh"
+          bash source/build/stage-libsystemd.sh
+          "$KIT/bin/wasm-port" "$KIT/recipes/dbus-broker" --work "$RUNNER_TEMP/port-dbus-broker" | tail -1
+          mkdir -p "$RUNNER_TEMP/broker" && python3 source/build/apkx.py "$RUNNER_TEMP/port-dbus-broker/out/"dbus-broker-*.apk "$RUNNER_TEMP/broker"
       - name: Image from the new binaries and the test suite
         run: |
           git clone -q --depth 1 https://github.com/nagamuslim/web "$RUNNER_TEMP/web"
-          python3 scripts/swap_binaries.py "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/out/core" "$RUNNER_TEMP/out/extras"
+          python3 scripts/swap_binaries.py "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/out/core" "$RUNNER_TEMP/out/extras" --add "$RUNNER_TEMP/broker"
           mv "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz.new" "$RUNNER_TEMP/web/initramfs-systemd3.cpio.xz"
           SYSTEMD_VERSION=$(cat source/build/SYSTEMD_TAG | tr -d v) python3 source/tests/run_tests.py --web "$RUNNER_TEMP/web" core extras net t7 dbus
       - uses: actions/upload-artifact@v4
