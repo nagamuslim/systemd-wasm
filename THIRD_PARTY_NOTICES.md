@@ -4,7 +4,7 @@ This is an initial inventory, not a complete software bill of materials or a leg
 
 | Component or material | Evidence in this repository | License handling |
 | --- | --- | --- |
-| systemd v262.2 | `source/README.md`, `source/MANIFEST.txt`, and the bundled image files | systemd has file-specific licensing; preserve and verify upstream notices for the exact source and binaries used. |
+| systemd v263 | `source/README.md`, `source/MANIFEST.txt`, and the bundled image files | systemd has file-specific licensing; preserve and verify upstream notices for the exact source and binaries used. |
 | Linux kernel, musl, and BusyBox | Source revisions are fetched by `source/build/fetch.sh`; kernel and BusyBox-derived artifacts are listed in `source/MANIFEST.txt` | Keep each upstream project's license and notices; verify the exact revisions and redistributed artifacts. |
 | D-Bus 1.14.10 and Linux-PAM 1.7.4 | `source/README.md` and files listed in `source/MANIFEST.txt` | Preserve upstream licensing and notices; the complete license inventory for the bundled build has not yet been recorded here. |
 | OpenDoas | `scripts/doas.wasm`, `scripts/doas.LICENSE`; build version noted in `README.md` | The accompanying license file applies to this component; keep it with redistributed copies. |
