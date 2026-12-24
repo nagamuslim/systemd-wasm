@@ -6,7 +6,7 @@ device nodes (extracting the image as an unprivileged user fails on dev/console)
   DIR   every regular file of DIR replaces the same-named regular file already in the image under bin/ sbin/ usr/bin/ usr/sbin/ usr/lib/systemd/
         (not usr/lib/systemd/system); mode and owner stay. Nothing else is touched.
   --add TREE  every file/symlink below TREE (e.g. an unpacked apk) is added at the same path, or replaces what is there, root:root.
---dict-mib sets the xz dictionary (default 64; the 4 KiB-page kernel needs <= 4)."""
+--dict-mib sets the xz dictionary (default 4: the current kernel panics on a larger one)."""
 import lzma, os, stat, sys
 
 def parse(data):
@@ -34,13 +34,16 @@ def dump(ents):
     return bytes(out)
 
 def main(a):
-    dict_mib, add = 64, []
+    dict_mib, add = 4, []
     if '--dict-mib' in a: i = a.index('--dict-mib'); dict_mib = int(a[i + 1]); del a[i:i + 2]
     while '--add' in a: i = a.index('--add'); add.append(a[i + 1]); del a[i:i + 2]
     base, out, dirs = a[0], a[1], a[2:]
     new = {f: os.path.join(d, f) for d in dirs for f in os.listdir(d)}
     raw = open(base, 'rb').read(); raw = lzma.decompress(raw) if base.endswith('.xz') else raw
     archives = parse(raw); n = 0
+    for ents in archives:            # "/" must be traversable: services with User= chdir there before tmpfiles runs
+        for e in ents:
+            if e[1] == '.': e[0][1] = stat.S_IFDIR | 0o755
     for ents in archives:
         for e in ents:
             name = e[1][2:] if e[1].startswith('./') else e[1]

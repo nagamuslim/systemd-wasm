@@ -24,7 +24,7 @@ GROUPS = {'core': dict(net='none', overlays=[]), 'extras': dict(net='host', over
 class Node:
     def __init__(self, web, net, overlays):
         cmd = ['node', os.path.join(HERE, 'nodevm.mjs'), '--web', web, '--net', net] + [x for o in overlays for x in ('--overlay', o)]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)   # keep stderr: it carries the kernel panic / Node error
     def ask(self, **m):
         self.p.stdin.write(json.dumps(m) + '\n'); self.p.stdin.flush()
         line = self.p.stdout.readline()

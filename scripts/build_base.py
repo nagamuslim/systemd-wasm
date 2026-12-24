@@ -182,10 +182,10 @@ for f, extra in test_users.items():
 for n in list(T):
     parts = n.split('/')
     for i in range(1, len(parts)): T.setdefault('/'.join(parts[:i]), node(stat.S_IFDIR | 0o755, b''))
-open(f'{out}/extra-testfixtures.cpio.xz', 'wb').write(lzma.compress(write(T), check=lzma.CHECK_CRC32, preset=6))
+open(f'{out}/extra-testfixtures.cpio.xz', 'wb').write(lzma.compress(write(T), check=lzma.CHECK_CRC32, filters=[{'id': lzma.FILTER_LZMA2, 'preset': 6, 'dict_size': 4 << 20}]))
 open(f'{out}/initramfs-systemd3.cpio', 'wb').write(write(B))
 # same flags as the port's build/compress-initramfs.sh
-subprocess.run(['xz', '-9e', '--check=crc32', '-f', f'{out}/initramfs-systemd3.cpio'], check=True)
+subprocess.run(['xz', '--lzma2=preset=9e,dict=4MiB', '--check=crc32', '-f', f'{out}/initramfs-systemd3.cpio'], check=True)
 xz = open(f'{out}/initramfs-systemd3.cpio.xz', 'rb').read()
 
 # 4. repository address + signing key
