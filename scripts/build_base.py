@@ -155,7 +155,7 @@ text('etc/systemd/system.conf.d/20-pip.conf',
 # In non-Tor boot modes the special endpoint is absent, so installation is skipped without failing boot.
 directory('usr/libexec')
 torctl_installer = r'''#!/bin/sh
-set -eu
+set -e
 DEST=/usr/bin/torctl
 URL=http://198.18.255.1/torctl
 TMP="${DEST}.tmp.$$"
