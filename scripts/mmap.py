@@ -27,6 +27,12 @@ class mmap:
             self._buf = bytearray(data.ljust(length, b"\0"))
     def _chk(self):
         if self._closed: raise ValueError("mmap closed or invalid")
+    # Python 3.12+ lets pure-Python classes expose the buffer protocol (PEP 688).
+    # pip's vendored CacheControl calls memoryview(mmap_object); return a view of
+    # the backing bytearray so ordinary cached pip installs work without --no-cache-dir.
+    def __buffer__(self, flags):
+        self._chk()
+        return memoryview(self._buf)
     def __len__(self): self._chk(); return len(self._buf)
     def __getitem__(self, k): self._chk(); r = self._buf[k]; return bytes(r) if isinstance(k, slice) else r
     def __setitem__(self, k, v): self._chk(); self._buf[k] = v if not isinstance(k, int) or isinstance(v, int) else v[0]

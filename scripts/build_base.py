@@ -143,7 +143,65 @@ B['etc/systemd/system/multi-user.target.wants/mnt-host.service'] = node(stat.S_I
 # identity: hostname, and an os-release named after tombl's distro (the kernel already reports its 7.1.5)
 text('etc/hostname', 'localhost\n')
 text('etc/hosts', '127.0.0.1 localhost\n::1 localhost\n')
-text('etc/os-release', 'NAME="Lowland"\nID=lowland\nPRETTY_NAME="Lowland (systemd 262.2)"\n')
+text('etc/os-release', 'NAME="Lowland"\nID=lowland\nPRETTY_NAME="Lowland"\n')
+
+# Pip defaults for the root-operated system Python in this guest.
+# Caching stays enabled because scripts/mmap.py exposes the buffer protocol required by CacheControl.
+directory('etc/systemd/system.conf.d')
+text('etc/systemd/system.conf.d/20-pip.conf',
+     '[Manager]\nDefaultEnvironment=PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1\n')
+
+# torctl is served by the browser-side webtor controller, not by a Tor daemon in the guest.
+# In non-Tor boot modes the special endpoint is absent, so installation is skipped without failing boot.
+directory('usr/libexec')
+torctl_installer = r'''#!/bin/sh
+set -eu
+DEST=/usr/bin/torctl
+URL=http://198.18.255.1/torctl
+TMP="${DEST}.tmp.$$"
+
+[ -x "$DEST" ] && exit 0
+trap 'rm -f "$TMP"' EXIT HUP INT TERM
+
+if ! command -v curl >/dev/null 2>&1; then
+    echo "torctl: curl is unavailable; skipping installation" >&2
+    exit 0
+fi
+
+if ! curl --noproxy '*' --fail --silent --show-error \
+        --connect-timeout 2 --max-time 6 "$URL" -o "$TMP"; then
+    echo "torctl: browser controller is unavailable; skipping (requires browser Tor mode)" >&2
+    exit 0
+fi
+
+if [ "$(head -n 1 "$TMP")" != '#!/bin/sh' ] || ! grep -Fq 'status|log|torrc)' "$TMP"; then
+    echo "torctl: controller response was not the expected CLI script" >&2
+    exit 1
+fi
+
+chmod 0755 "$TMP"
+mv -f "$TMP" "$DEST"
+echo "torctl: installed $DEST"
+'''
+B['usr/libexec/lowland-install-torctl'] = node(stat.S_IFREG | 0o755, torctl_installer.encode())
+
+directory('usr/lib/systemd/system')
+text('usr/lib/systemd/system/lowland-torctl-install.service',
+     '[Unit]\n'
+     'Description=Install the browser-side Tor control CLI\n'
+     'Wants=network.target\n'
+     'After=network.target\n'
+     'ConditionPathExists=!/usr/bin/torctl\n'
+     '\n'
+     '[Service]\n'
+     'Type=oneshot\n'
+     'ExecStart=/usr/libexec/lowland-install-torctl\n'
+     '\n'
+     '[Install]\n'
+     'WantedBy=multi-user.target\n')
+directory('etc/systemd/system/multi-user.target.wants')
+B['etc/systemd/system/multi-user.target.wants/lowland-torctl-install.service'] = node(
+    stat.S_IFLNK | 0o777, b'/usr/lib/systemd/system/lowland-torctl-install.service')
 
 os.makedirs(out, exist_ok=True)
 
