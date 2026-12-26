@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 jobs:
   bump:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     # DISTRO_REF: the distro branch that has the linux-pam / libarchive recipes and wasm-meson (use `main` once those are merged)
     env: { DISTRO_REPO: nagamuslim/distro, DISTRO_REF: main, APK_RELEASE: apk-wasm32-1 }
