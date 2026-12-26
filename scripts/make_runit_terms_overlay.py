@@ -19,23 +19,56 @@ import os, sys
 
 SYSLOGD = os.environ.get("SYSLOGD", "0") == "1"      # EXPERIMENTAL, off by default: see the note in the docstring
 
-PROVISION = b"""#!/bin/sh
-# One runit service per virtio console that exists (hvc1..hvc7).  ExecStartPre of busybox-runit.service, so it runs before runsvdir.
-# `true < /dev/hvcN` is a plain builtin: a console that does not exist fails with ENODEV and `continue`s, no subshell, no process.
-# hvc0 is the kernel console (output only) and is skipped.
+PROVISION = rb"""#!/bin/sh
+# One runit service per possible virtio console (hvc1..hvc7).  Only writes files, so it never waits for a console: every /dev/hvcN node
+# exists even without a console, so each service probes its own tty in shell-run, all in parallel.
+# Start on request: with lowland.terms=N on the kernel command line (the page's choice), only shells 1..N start; the others wait with a
+# `down` file until the page asks over hvc0 (see term-control).  Without it every existing console gets a shell, as before.
+n=$(sed -n 's/.*lowland\.terms=\([1-7]\).*/\1/p' /proc/cmdline)
 for i in 1 2 3 4 5 6 7; do
-  { true < /dev/hvc$i; } 2>/dev/null || continue
   d=/var/service/shell-hvc$i
   [ -d $d ] || mkdir -p $d
-  printf '#!/bin/sh\\nexec /usr/lib/runit/shell-run hvc%s\\n' $i > $d/run
+  printf '#!/bin/sh\nexec /usr/lib/runit/shell-run hvc%s\n' $i > $d/run
   chmod 755 $d/run
+  if [ -n "$n" ] && [ $i -gt $n ]; then : > $d/down; fi
 done
+if [ -n "$n" ]; then
+  d=/var/service/term-control
+  [ -d $d ] || mkdir -p $d
+  printf '#!/bin/sh\nexec /bin/sh /usr/lib/runit/term-control\n' > $d/run
+  chmod 755 $d/run
+fi
 exit 0
+"""
+
+CONTROL = rb"""#!/bin/sh
+# Reads "start N" / "stop N" (N = 1..7) from the input side of hvc0.  hvc0 shows the kernel log and nobody types on it; only the page writes here.
+exec </dev/hvc0
+stty -echo
+while read -r cmd i; do
+  case $i in [1-7]) ;; *) continue ;; esac
+  d=/var/service/shell-hvc$i
+  case $cmd in
+    start) sv up $d ;;
+    stop)
+      # the shell leads its own session: after stopping it, also kill what it left running (background jobs survive a hangup)
+      read -r sid < $d/supervise/pid
+      sv -w 2 force-stop $d   # interactive shells ignore TERM, so KILL after 2 s
+      [ -n "$sid" ] || continue
+      for f in /proc/[0-9]*/stat; do
+        { read -r line < $f; } 2>/dev/null || continue
+        set -- ${line##*) }                       # state ppid pgrp session ...
+        [ "$4" = "$sid" ] && { p=${f%/stat}; kill -9 ${p#/proc/} 2>/dev/null; }
+      done ;;
+  esac
+done
 """
 
 SHELL_RUN = b"""#!/bin/sh
 # runit `run` helper: an interactive shell on /dev/$1, the way shell@.service did it (new session, controlling tty, sane termios).
 tty=/dev/$1
+# No console behind the node: open fails (ENODEV), so take this service down instead of restarting it for ever.
+{ true < $tty; } 2>/dev/null || exec sv down "$PWD"
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=xterm-256color PS1='SD# '
 stty sane < $tty 2>/dev/null
 # NOT cttyhack: it ignores the tty it is given and re-attaches to the kernel console (hvc0).  After setsid, opening the tty in the new
@@ -76,6 +109,7 @@ items = [
     ("usr", D), ("usr/lib", D), ("usr/lib/runit", D),
     ("usr/lib/runit/provision-terms", X, PROVISION),
     ("usr/lib/runit/shell-run", X, SHELL_RUN),
+    ("usr/lib/runit/term-control", X, CONTROL),
     ("var", D), ("var/service", D),
 ]
 if SYSLOGD:

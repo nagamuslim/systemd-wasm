@@ -100,6 +100,12 @@ if '--runit-terms' in sys.argv:
     for n in ('etc/systemd/system/terms.service', 'etc/systemd/system/multi-user.target.wants/terms.service', 'usr/lib/terms-start.sh'):
         B.pop(n, None)
 
+# 2d. --dbus-broker: dbus-broker replaces dbus-daemon (dbus.socket and the policy files stay). The broker itself is not committed here:
+#     ci-build-binaries.sh builds it from the distro recipe and ci-build-variants.sh adds it with swap_binaries.py --add.
+BROKER = '--dbus-broker' in sys.argv
+if BROKER:
+    assert B.pop('usr/bin/dbus-daemon', None), 'dbus-daemon not in base'
+
 # 3. users
 def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]
 def put(n, ls, mode): B[n] = node(stat.S_IFREG | mode, ('\n'.join(ls) + '\n').encode())
@@ -134,6 +140,9 @@ for d in ('var', 'var/lib', 'var/lib/systemd', 'var/lib/systemd/linger', 'etc/pr
 assert 'etc/profile' not in B
 text('etc/profile', 'for f in /etc/profile.d/*.sh; do [ -r "$f" ] && . "$f"; done\n')
 text('etc/profile.d/user-bus.sh', 'if [ -d "/run/user/$(id -u)" ]; then\n  export XDG_RUNTIME_DIR="/run/user/$(id -u)"\n  [ -S "$XDG_RUNTIME_DIR/bus" ] && export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"\nfi\n')
+
+if BROKER:
+    text('usr/lib/systemd/user/dbus.service', '[Unit]\nDescription=D-Bus User Message Bus\nRequires=dbus.socket\n\n[Service]\nType=notify\nExecStart=/usr/bin/dbus-broker-launch --scope user\n')
 
 # shared folder: mount it when the host offers one (no-op otherwise)
 text('etc/systemd/system/mnt-host.service', '[Unit]\nDescription=Shared host folder on /mnt/host\n\n[Service]\nType=oneshot\nExecStart=-/bin/sh -c "mkdir -p /mnt/host && mount -t virtiofs host /mnt/host"\n')
@@ -194,7 +203,7 @@ text('usr/lib/systemd/system/lowland-torctl-install.service',
      'ConditionPathExists=!/usr/bin/torctl\n'
      '\n'
      '[Service]\n'
-     'Type=oneshot\n'
+     'Type=exec\n'
      'ExecStart=/usr/libexec/lowland-install-torctl\n'
      '\n'
      '[Install]\n'

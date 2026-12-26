@@ -1,5 +1,6 @@
 #!/bin/bash
-# Re-packs committed image inputs into variants; systemd itself is not rebuilt here.
+# Re-packs committed image inputs into variants.  With BIN=<dir made by ci-build-binaries.sh> every variant gets the freshly built systemd
+# (tag: source/build/SYSTEMD_TAG) and dbus-broker instead of dbus-daemon.  Without BIN (quick local builds) the committed binaries stay.
 # FORMATS=zst,gz,lz4 adds compressions alongside the always-built .xz (default: zst).
 # Safe to run locally: builds in a temporary copy and never touches web/.
 set -euo pipefail
@@ -23,7 +24,11 @@ build() {
   local w="$T/$name"
   mkdir -p "$w/web"
   (cd "$HERE" && tar --exclude=.git --exclude=web --exclude=dist -cf - .) | tar -xf - -C "$w"
-  python3 "$w/scripts/build_base.py" "$w" "$@" >/dev/null
+  python3 "$w/scripts/build_base.py" "$w" "$@" ${BIN:+--dbus-broker} >/dev/null
+  if [[ -n "${BIN:-}" ]]; then
+    python3 "$w/scripts/swap_binaries.py" "$w/web/initramfs-systemd3.cpio.xz" "$w/swapped.cpio.xz" "$BIN/core" "$BIN/extras" --add "$BIN/broker"
+    mv "$w/swapped.cpio.xz" "$w/web/initramfs-systemd3.cpio.xz"
+  fi
   cp "$w/web/initramfs-systemd3.cpio.xz" "$STAGE/$file"
   python3 "$HERE/scripts/verify_image.py" "$name" "$STAGE/$file"
   python3 "$HERE/scripts/compress_variants.py" "$STAGE/$file"

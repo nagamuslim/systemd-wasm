@@ -25,7 +25,9 @@ def read(path):
         offset = (payload_end + 3) & ~3
 
 
+import os
 variant, path = sys.argv[1], sys.argv[2]
+broker = bool(os.environ.get("BIN"))        # ci-build-variants.sh: freshly built systemd + dbus-broker
 entries = read(path)
 bad = []
 
@@ -38,6 +40,12 @@ def need(name, cond=True):
 for name in ("init", "usr/lib/systemd/systemd", "bin/busybox") + (
         () if variant == "runit-terms" else ("usr/lib/terms-start.sh", "etc/systemd/system/terms.service")):
     need(name)
+
+if broker:
+    for name, present in (("usr/bin/dbus-broker", True), ("usr/bin/dbus-broker-launch", True), ("usr/bin/dbus-daemon", False),
+                          ("etc/systemd/system/dbus.service.d/10-dbus-broker.conf", True)):
+        if (name in entries) != present:
+            bad.append(("missing " if present else "unexpected ") + name)
 
 S_IFMT, S_IFLNK = 0o170000, 0o120000
 terms_service = entries.get("etc/systemd/system/terms.service")

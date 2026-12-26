@@ -11,9 +11,9 @@ on:
         default: "zst"
   push:
     branches: [main]
-    paths: ["scripts/**", "inputs/**", "source/images/**", ".github/workflows/build-release.yml"]
+    paths: ["scripts/**", "inputs/**", "source/images/**", "source/build/**", "source/patches/**", ".github/workflows/build-release.yml"]
   pull_request:
-    paths: ["scripts/**", "inputs/**", "source/images/**", ".github/workflows/build-release.yml"]
+    paths: ["scripts/**", "inputs/**", "source/images/**", "source/build/**", "source/patches/**", ".github/workflows/build-release.yml"]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 90
     env:
       FORMATS: ${{ github.event.inputs.formats || 'zst' }}
     steps:
@@ -37,8 +37,18 @@ jobs:
           "$RUNNER_TEMP/ci-venv/bin/pip" install -r scripts/requirements-ci.txt
           echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
 
+      - name: Toolchain for the wasm32 build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev-wasm32 \
+            meson ninja-build cmake gperf python3-jinja2 pkg-config cpio flex bison bc libssl-dev zlib1g-dev libzstd-dev
+
+      - name: Build systemd and dbus-broker (distro recipe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: BIN="$RUNNER_TEMP/bin" bash scripts/ci-build-binaries.sh
+
       - name: Build and verify the variants
-        run: bash scripts/ci-build-variants.sh
+        run: BIN="$RUNNER_TEMP/bin" bash scripts/ci-build-variants.sh
 
       - name: Keep the images
         uses: actions/upload-artifact@v4
