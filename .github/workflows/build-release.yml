@@ -31,12 +31,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install compressor dependencies
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ci-venv"
-          "$RUNNER_TEMP/ci-venv/bin/pip" install -r scripts/requirements-ci.txt
-          echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
-
       - name: Toolchain for the wasm32 build
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev-wasm32 \
@@ -46,6 +40,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: BIN="$RUNNER_TEMP/bin" bash scripts/ci-build-binaries.sh
+
+      # keep this after the systemd build: the venv goes first on PATH, and meson needs the system python3 (which has jinja2)
+      - name: Install compressor dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/pip" install -r scripts/requirements-ci.txt
+          echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
 
       - name: Build and verify the variants
         run: BIN="$RUNNER_TEMP/bin" bash scripts/ci-build-variants.sh

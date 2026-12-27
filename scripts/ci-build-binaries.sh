@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 W=${W:-${RUNNER_TEMP:-/tmp}/binaries}; BIN=${BIN:-$W/bin}
 DISTRO_REPO=${DISTRO_REPO:-nagamuslim/distro}; DISTRO_REF=${DISTRO_REF:-main}; APK_RELEASE=${APK_RELEASE:-apk-wasm32-1}
+python3 -c 'import jinja2' 2>/dev/null || { echo "::error::$(command -v python3) has no jinja2 (meson needs it for systemd)"; exit 1; }
 mkdir -p "$W/apks" "$BIN/broker"
 
 # 1. distro build kit and wasm32 sysroot
