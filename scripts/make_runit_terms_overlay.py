@@ -69,7 +69,10 @@ SHELL_RUN = b"""#!/bin/sh
 tty=/dev/$1
 # No console behind the node: open fails (ENODEV), so take this service down instead of restarting it for ever.
 { true < $tty; } 2>/dev/null || exec sv down "$PWD"
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=xterm-256color PS1='SD# '
+# start in the home directory of whoever this runs as (root -> /root), not in runit's service directory
+HOME=$(grep "^$(id -un):" /etc/passwd | cut -d: -f6)
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME="${HOME:-/}" TERM=xterm-256color PS1='SD# '
+cd "$HOME" 2>/dev/null || cd /
 stty sane < $tty 2>/dev/null
 # NOT cttyhack: it ignores the tty it is given and re-attaches to the kernel console (hvc0).  After setsid, opening the tty in the new
 # session (the redirections of the inner shell) makes it the controlling terminal.

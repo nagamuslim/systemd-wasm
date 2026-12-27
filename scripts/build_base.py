@@ -106,6 +106,13 @@ BROKER = '--dbus-broker' in sys.argv
 if BROKER:
     assert B.pop('usr/bin/dbus-daemon', None), 'dbus-daemon not in base'
 
+# 2e. terminals of the default variant start in the user's home directory, not in /
+for n in ('usr/lib/systemd/system/shell@.service', 'etc/systemd/system/shell@.service'):
+    if n in B:
+        d = B[n]['data']
+        assert b'[Service]\n' in d
+        B[n] = dict(B[n], data=d.replace(b'[Service]\n', b'[Service]\nWorkingDirectory=-~\n', 1))
+
 # 3. users
 def lines(n): return [l for l in B[n]['data'].decode().splitlines() if l and not l.startswith('pamuser:')]
 def put(n, ls, mode): B[n] = node(stat.S_IFREG | mode, ('\n'.join(ls) + '\n').encode())
