@@ -13,7 +13,7 @@ jobs:
     # DISTRO_REF: the distro branch that has the linux-pam / libarchive recipes and wasm-meson (use `main` once those are merged)
     env: { DISTRO_REPO: nagamuslim/distro, DISTRO_REF: main, APK_RELEASE: apk-wasm32-1 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { submodules: recursive }
       - name: Tag and patch check
         id: patches
